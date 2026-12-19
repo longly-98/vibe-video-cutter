@@ -21,15 +21,16 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // Khóa ký dùng cho bản cá nhân, để các bản build sau cài đè được lên bản trước.
-    // Có thể thay bằng khóa riêng qua biến môi trường (GitHub Secrets).
+    // Khóa ký lấy từ biến môi trường (CI đặt sẵn). Không có thì dùng khóa debug của máy.
+    val keystorePath: String? = System.getenv("SIGNING_KEYSTORE")
     signingConfigs {
-        create("app") {
-            val ks = System.getenv("SIGNING_KEYSTORE")
-            storeFile = if (ks != null) file(ks) else file("signing/vibe-cutter.jks")
-            storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: "vibecutter"
-            keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "vibe"
-            keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: "vibecutter"
+        if (keystorePath != null) {
+            create("app") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "vibe"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: System.getenv("SIGNING_STORE_PASSWORD")
+            }
         }
     }
 
@@ -38,10 +39,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("app")
-        }
-        debug {
-            signingConfig = signingConfigs.getByName("app")
+            signingConfig = signingConfigs.getByName(if (keystorePath != null) "app" else "debug")
         }
     }
 

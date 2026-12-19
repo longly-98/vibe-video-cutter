@@ -44,6 +44,6 @@ scripts/build_ffmpeg_android.sh
 ./gradlew assembleRelease
 ```
 
-Khóa ký trong `app/signing/` chỉ dùng cho bản cá nhân. Muốn dùng khóa riêng, đặt các biến môi trường `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`.
+Khóa ký: CI tự tạo một khóa và giữ trong cache riêng của repo. Cache bị xóa nếu repo không build trong 7 ngày; khi đó bản mới không cài đè được, phải gỡ app cũ trước. Để cố định khóa, thêm GitHub Secrets `SIGNING_KEYSTORE_BASE64` (file .jks mã hóa base64, alias `vibe`) và `SIGNING_STORE_PASSWORD`.
 
 FFmpeg được dùng theo giấy phép LGPL 2.1.

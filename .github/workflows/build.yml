@@ -50,6 +50,36 @@ jobs:
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: scripts/build_ffmpeg_android.sh
 
+      # Khóa ký: dùng GitHub Secrets nếu có; nếu không, tạo một khóa riêng tư lưu trong
+      # cache của repo (không công khai) để các bản sau cài đè được lên bản trước.
+      - name: Cache khóa ký
+        uses: actions/cache@v4
+        with:
+          path: ~/.signing
+          key: signing-key-v1
+
+      - name: Chuẩn bị khóa ký
+        env:
+          KS_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+        run: |
+          mkdir -p ~/.signing
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > ~/.signing/secret.jks
+            echo "SIGNING_KEYSTORE=$HOME/.signing/secret.jks" >> "$GITHUB_ENV"
+            echo "SIGNING_STORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          else
+            if [ ! -f ~/.signing/release.jks ]; then
+              openssl rand -hex 24 > ~/.signing/pw
+              keytool -genkeypair -keystore ~/.signing/release.jks -alias vibe -keyalg RSA -keysize 2048 \
+                -validity 10000 -storepass "$(cat ~/.signing/pw)" -keypass "$(cat ~/.signing/pw)" \
+                -dname "CN=Vibe Video Cutter, C=VN"
+            fi
+            echo "::add-mask::$(cat ~/.signing/pw)"
+            echo "SIGNING_KEYSTORE=$HOME/.signing/release.jks" >> "$GITHUB_ENV"
+            echo "SIGNING_STORE_PASSWORD=$(cat ~/.signing/pw)" >> "$GITHUB_ENV"
+          fi
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
