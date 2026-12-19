@@ -31,8 +31,8 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.FirstPage
-import androidx.compose.material.icons.filled.LastPage
+import androidx.compose.material.icons.automirrored.filled.FirstPage
+import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -221,7 +221,7 @@ fun EditorScreen(vm: EditorViewModel) {
                         stringResource(R.string.zoom),
                         onClick = { if (pxPerSec > minPps * 1.5f) pxPerSec = minPps else zoomBy(20f) },
                     )
-                    CtrlButton(Icons.Default.FirstPage, stringResource(R.string.go_segment_start), onClick = vm::goSegmentStart)
+                    CtrlButton(Icons.AutoMirrored.Filled.FirstPage, stringResource(R.string.go_segment_start), onClick = vm::goSegmentStart)
                     CtrlButton(Icons.Default.SkipPrevious, stringResource(R.string.prev_frame),
                         onClick = { vm.stepFrame(false) }, onLongClick = { vm.jumpKeyframe(false) })
                     CtrlButton(
@@ -231,7 +231,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     )
                     CtrlButton(Icons.Default.SkipNext, stringResource(R.string.next_frame),
                         onClick = { vm.stepFrame(true) }, onLongClick = { vm.jumpKeyframe(true) })
-                    CtrlButton(Icons.Default.LastPage, stringResource(R.string.go_segment_end), onClick = vm::goSegmentEnd)
+                    CtrlButton(Icons.AutoMirrored.Filled.LastPage, stringResource(R.string.go_segment_end), onClick = vm::goSegmentEnd)
                     Text(
                         text = (if (state.speed % 1f == 0f) state.speed.toInt().toString() else state.speed.toString()) + "x",
                         color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
@@ -274,6 +274,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         onScrubEnd = vm::scrubEnd,
                         onZoom = ::zoomBy,
                         onTapSegment = vm::select,
+                        onHandleDrag = vm::dragHandle,
+                        onHandleEnd = vm::endHandleDrag,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -289,8 +291,8 @@ fun EditorScreen(vm: EditorViewModel) {
             BottomItem(Icons.Default.AddBox, stringResource(R.string.add_segment), on, vm::addSegment)
             BottomItem(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.undo), on && state.canUndo, vm::undo)
             BottomItem(Icons.AutoMirrored.Filled.Redo, stringResource(R.string.redo), on && state.canRedo, vm::redo)
-            BottomItem(Icons.Default.FirstPage, stringResource(R.string.set_start), on, vm::setStart)
-            BottomItem(Icons.Default.LastPage, stringResource(R.string.set_end), on, vm::setEnd)
+            BottomItem(Icons.AutoMirrored.Filled.FirstPage, stringResource(R.string.set_start), on, vm::setStart)
+            BottomItem(Icons.AutoMirrored.Filled.LastPage, stringResource(R.string.set_end), on, vm::setEnd)
             val idx = state.segments.indexOfFirst { it.id == state.selectedId }
             BottomLetter(if (idx >= 0) segmentLetter(idx) else "–", stringResource(R.string.segments), on) { showSegments = true }
             BottomItem(Icons.Default.Settings, stringResource(R.string.settings), true) { showSettings = true }

@@ -14,6 +14,7 @@ App Android cắt và ghép video **lossless**: chỉ sao chép dữ liệu, kh�
 - Vuốt timeline để tua, chụm hai ngón để thu phóng. Kim trắng ở giữa là vị trí hiện tại.
 - Nút ◀◀ / ▶▶: lùi/tiến 1 khung; **giữ** để nhảy tới keyframe trước/sau. Vạch xanh dưới timeline là keyframe.
 - **Đặt đầu / Đặt cuối**: lấy vị trí kim làm đầu/cuối đoạn đang chọn (bấm được cả khi đang phát).
+- **Kéo thả**: kéo tay nắm vàng ở hai đầu đoạn đang chọn để chỉnh đầu/cuối. Thả tay thì kim nhảy tới đó để chỉnh tiếp từng khung.
 - **Thêm đoạn**: tạo đoạn mới (B, C…). Bấm vào đoạn trên timeline để chọn. Nút chữ cái mở danh sách đoạn để đổi thứ tự hoặc xóa.
 - **CẮT**: ghép các đoạn thành một file hoặc mỗi đoạn một file. File lưu ở `Movies/VideoCutter`.
 

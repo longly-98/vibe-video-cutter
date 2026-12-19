@@ -4,7 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -13,9 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -23,6 +21,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 val SegmentColor = Color(0xFFC8E68C)
@@ -60,8 +59,13 @@ fun Timeline(
     onScrubEnd: () -> Unit,
     onZoom: (Float) -> Unit,
     onTapSegment: (Long) -> Unit,
+    onHandleDrag: (id: Long, isStart: Boolean, timeUs: Long) -> Unit,
+    onHandleEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selId by rememberUpdatedState(selectedId)
+    val handleDrag by rememberUpdatedState(onHandleDrag)
+    val handleEnd by rememberUpdatedState(onHandleEnd)
     val pos by rememberUpdatedState(positionUs)
     val pps by rememberUpdatedState(pxPerSec)
     val segs by rememberUpdatedState(segments)
@@ -76,24 +80,57 @@ fun Timeline(
     Canvas(
         modifier = modifier
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    if (gestureZoom != 1f) zoom(gestureZoom)
-                    if (pan.x != 0f) {
-                        val dt = (pan.x / pps * 1_000_000f).toLong()
-                        scrub(pos - dt)
-                    }
-                }
-            }
-            .pointerInput(Unit) {
-                // Phát hiện lúc nhấc tay để hiện đúng khung.
+                // Một ngón: vuốt để tua, hoặc kéo tay nắm đầu/cuối của đoạn đang chọn.
+                // Hai ngón: thu phóng.
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val cx = size.width / 2f
+                    val posAtDown = pos
+                    val ppsAtDown = pps
+                    val sel = segs.firstOrNull { it.id == selId }
+                    val hit = 22.dp.toPx()
+                    var mode = 0 // 0 = tua, 1 = kéo đầu, 2 = kéo cuối
+                    if (sel != null) {
+                        val xs = cx + (sel.startUs - posAtDown) / 1_000_000f * ppsAtDown
+                        val xe = cx + (sel.endUs - posAtDown) / 1_000_000f * ppsAtDown
+                        val ds = abs(down.position.x - xs)
+                        val de = abs(down.position.x - xe)
+                        if (ds <= hit && ds <= de) mode = 1 else if (de <= hit) mode = 2
+                    }
+                    val slop = viewConfiguration.touchSlop
                     var moved = false
-                    do {
-                        val e = awaitPointerEvent(PointerEventPass.Final)
-                        if (e.changes.any { it.positionChanged() }) moved = true
-                    } while (e.changes.any { it.pressed })
-                    if (moved) scrubEnd()
+                    var zoomed = false
+                    var totalDx = 0f
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        val pressed = e.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (pressed.size >= 2) {
+                            val z = e.calculateZoom()
+                            if (z != 1f) zoom(z)
+                            zoomed = true
+                            e.changes.forEach { it.consume() }
+                            continue
+                        }
+                        if (zoomed) continue
+                        val c = pressed[0]
+                        totalDx += c.position.x - c.previousPosition.x
+                        if (!moved && abs(totalDx) > slop) moved = true
+                        if (moved) {
+                            if (mode == 0) {
+                                scrub(posAtDown - (totalDx / ppsAtDown * 1_000_000f).toLong())
+                            } else if (sel != null) {
+                                val t = posAtDown + ((c.position.x - cx) / ppsAtDown * 1_000_000f).toLong()
+                                handleDrag(sel.id, mode == 1, t)
+                            }
+                            c.consume()
+                        }
+                    }
+                    if (moved && !zoomed) {
+                        if (mode == 0) scrubEnd() else handleEnd()
+                    } else if (moved && mode != 0) {
+                        handleEnd()
+                    }
                 }
             }
             .pointerInput(Unit) {
@@ -176,9 +213,11 @@ fun Timeline(
                 style = Stroke(width = if (sel) 3.dp.toPx() else 1.5.dp.toPx()),
             )
             if (sel) {
-                val hw = 6.dp.toPx()
-                drawRect(SegmentColor, Offset(x0 - hw / 2, stripTop), Size(hw, stripH))
-                drawRect(SegmentColor, Offset(x1 - hw / 2, stripTop), Size(hw, stripH))
+                val hw = 12.dp.toPx()
+                for (hx in floatArrayOf(x0, x1)) {
+                    drawRect(SegmentColor, Offset(hx - hw / 2, stripTop), Size(hw, stripH))
+                    drawLine(Color.Black, Offset(hx, stripTop + stripH * 0.35f), Offset(hx, stripTop + stripH * 0.65f), 2.dp.toPx())
+                }
             }
             val letter = measurer.measure(segmentLetter(i), letterStyle)
             val lx = ((x0 + x1) / 2f).coerceIn(x0 + 2f, maxOf(x0 + 2f, x1 - letter.size.width - 2f))

@@ -315,6 +315,47 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         commit(s.segments.map { if (it.id == sel.id) it.copy(startUs = start, endUs = p) else it }, sel.id)
     }
 
+    private var dragOrigin: Pair<List<Segment>, Long?>? = null
+
+    /** Kéo tay nắm đầu/cuối: cập nhật ngay, chỉ ghi vào lịch sử hoàn tác khi thả tay. */
+    fun dragHandle(id: Long, isStart: Boolean, timeUs: Long) {
+        val s = _state.value
+        val dur = s.durationUs
+        val seg = s.segments.firstOrNull { it.id == id } ?: return
+        if (dragOrigin == null) dragOrigin = s.segments to s.selectedId
+        val minLen = maxOf(10_000L, s.info?.frameUs ?: 0L)
+        val t = timeUs.coerceIn(0, dur)
+        val updated = if (isStart) seg.copy(startUs = t.coerceAtMost(seg.endUs - minLen))
+        else seg.copy(endUs = t.coerceAtLeast(seg.startUs + minLen))
+        _state.update { st -> st.copy(segments = st.segments.map { if (it.id == id) updated else it }) }
+        // Cho xem khung tại tay nắm (tua nhanh, không dời kim)
+        if (player.isPlaying) player.pause()
+        val now = System.currentTimeMillis()
+        if (now - lastScrubSeek >= 40) {
+            lastScrubSeek = now
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            player.seekTo((if (isStart) updated.startUs else updated.endUs) / 1000)
+        }
+        handleDragIsStart = isStart
+        handleDragId = id
+    }
+
+    private var handleDragIsStart = true
+    private var handleDragId = -1L
+
+    fun endHandleDrag() {
+        val origin = dragOrigin ?: return
+        dragOrigin = null
+        undoStack.addLast(origin)
+        if (undoStack.size > 100) undoStack.removeFirst()
+        redoStack.clear()
+        _state.update { it.copy(canUndo = true, canRedo = false) }
+        // Đưa kim tới tay nắm vừa thả để chỉnh tiếp từng khung nếu cần
+        _state.value.segments.firstOrNull { it.id == handleDragId }?.let {
+            seekExact(if (handleDragIsStart) it.startUs else it.endUs)
+        }
+    }
+
     fun select(id: Long) {
         _state.update { it.copy(selectedId = id) }
     }
