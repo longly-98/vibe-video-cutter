@@ -31,7 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.automirrored.filled.FirstPage
+import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -221,7 +221,7 @@ fun EditorScreen(vm: EditorViewModel) {
                         stringResource(R.string.zoom),
                         onClick = { if (pxPerSec > minPps * 1.5f) pxPerSec = minPps else zoomBy(20f) },
                     )
-                    CtrlButton(Icons.AutoMirrored.Filled.FirstPage, stringResource(R.string.go_segment_start), onClick = vm::goSegmentStart)
+                    CtrlButton(Icons.Default.FirstPage, stringResource(R.string.go_segment_start), onClick = vm::goSegmentStart)
                     CtrlButton(Icons.Default.SkipPrevious, stringResource(R.string.prev_frame),
                         onClick = { vm.stepFrame(false) }, onLongClick = { vm.jumpKeyframe(false) })
                     CtrlButton(
@@ -291,7 +291,7 @@ fun EditorScreen(vm: EditorViewModel) {
             BottomItem(Icons.Default.AddBox, stringResource(R.string.add_segment), on, vm::addSegment)
             BottomItem(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.undo), on && state.canUndo, vm::undo)
             BottomItem(Icons.AutoMirrored.Filled.Redo, stringResource(R.string.redo), on && state.canRedo, vm::redo)
-            BottomItem(Icons.AutoMirrored.Filled.FirstPage, stringResource(R.string.set_start), on, vm::setStart)
+            BottomItem(Icons.Default.FirstPage, stringResource(R.string.set_start), on, vm::setStart)
             BottomItem(Icons.AutoMirrored.Filled.LastPage, stringResource(R.string.set_end), on, vm::setEnd)
             val idx = state.segments.indexOfFirst { it.id == state.selectedId }
             BottomLetter(if (idx >= 0) segmentLetter(idx) else "–", stringResource(R.string.segments), on) { showSegments = true }
