@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- dải phim -->
+    <path android:fillColor="#C8E68C" android:pathData="M30,40h48v28h-48z" />
+    <path android:fillColor="#1B1B1F" android:pathData="M34,44h4v4h-4zM44,44h4v4h-4zM54,44h4v4h-4zM64,44h4v4h-4zM34,60h4v4h-4zM44,60h4v4h-4zM54,60h4v4h-4zM64,60h4v4h-4z" />
+    <!-- đường cắt -->
+    <path android:fillColor="#FFFFFF" android:pathData="M52,32h4v44h-4z" />
+</vector>

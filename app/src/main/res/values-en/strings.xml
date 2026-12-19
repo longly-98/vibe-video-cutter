@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Video Cutter</string>
+
+    <string name="add">ADD</string>
+    <string name="cut">CUT</string>
+    <string name="open_gallery">Pick from Gallery</string>
+    <string name="open_files">Pick from Files</string>
+    <string name="empty_hint">Pick a video to start cutting</string>
+    <string name="loading">Reading video…</string>
+    <string name="open_failed">Could not open this video</string>
+    <string name="no_keyframes">This video has no keyframes and cannot be cut losslessly</string>
+
+    <string name="add_segment">Add cut</string>
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+    <string name="set_start">Start</string>
+    <string name="set_end">End</string>
+    <string name="segments">Cuts</string>
+    <string name="settings">Settings</string>
+
+    <string name="zoom">Zoom</string>
+    <string name="go_segment_start">Go to cut start</string>
+    <string name="go_segment_end">Go to cut end</string>
+    <string name="prev_frame">Previous frame (hold: previous keyframe)</string>
+    <string name="next_frame">Next frame (hold: next keyframe)</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="speed">Speed</string>
+    <string name="cut_from">Cuts from %1$s (keyframe)</string>
+
+    <string name="segments_title">Selected cuts</string>
+    <string name="segment_label">Cut %1$s</string>
+    <string name="segment_range">%1$s → %2$s · %3$s</string>
+    <string name="move_up">Up</string>
+    <string name="move_down">Down</string>
+    <string name="delete">Delete</string>
+    <string name="close">Close</string>
+    <string name="no_segments">No cuts yet. Tap \"Add cut\".</string>
+
+    <string name="export_title">Export</string>
+    <string name="export_merge">Merge all cuts into one file</string>
+    <string name="export_separate">One file per cut</string>
+    <string name="export_keep_audio">Keep audio</string>
+    <string name="export_note">Lossless: no re-encoding, original quality. Each cut starts at the nearest keyframe before its start point.</string>
+    <string name="export_start">Start</string>
+    <string name="export_cancel">Cancel</string>
+    <string name="export_merge_progress">Merging cuts</string>
+    <string name="status_waiting">Waiting</string>
+    <string name="status_running">Cutting %1$d%%</string>
+    <string name="status_saving">Saving %1$d%%</string>
+    <string name="status_done">Done</string>
+    <string name="status_error">Error: %1$s</string>
+    <string name="status_cancelled">Cancelled</string>
+    <string name="export_done">Saved to Movies/VideoCutter</string>
+    <string name="export_open">Open</string>
+    <string name="export_share">Share</string>
+    <string name="export_need_segment">Create at least one cut first</string>
+
+    <string name="settings_language">Language</string>
+    <string name="settings_about">About</string>
+    <string name="about_text">Lossless video cutting with FFmpeg (LGPL 2.1). Version %1$s.</string>
+    <string name="lang_vi">Tiếng Việt</string>
+    <string name="lang_en">English</string>
+</resources>

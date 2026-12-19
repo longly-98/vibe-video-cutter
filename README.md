@@ -1,3 +1,49 @@
 # Vibe Video Cutter
 
-App cắt video lossless cho Android.
+App Android cắt và ghép video **lossless**: chỉ sao chép dữ liệu, không mã hóa lại, nên nhanh và giữ nguyên chất lượng. Giao diện tiếng Việt (có tiếng Anh).
+
+## Tải về và cài đặt
+
+1. Mở trang [Releases](../../releases/latest) trên điện thoại, tải file `VibeVideoCutter-*.apk`.
+2. Mở file vừa tải và cho phép "Cài đặt ứng dụng không rõ nguồn". Nếu bật Auto Blocker của Samsung, hãy tạm tắt.
+3. Mỗi lần đẩy code lên nhánh `main`, GitHub Actions tự build và tạo bản mới. Bản mới cài đè lên bản cũ được.
+
+## Cách dùng
+
+- **THÊM**: mở video từ Thư viện hoặc Tệp.
+- Vuốt timeline để tua, chụm hai ngón để thu phóng. Kim trắng ở giữa là vị trí hiện tại.
+- Nút ◀◀ / ▶▶: lùi/tiến 1 khung; **giữ** để nhảy tới keyframe trước/sau. Vạch xanh dưới timeline là keyframe.
+- **Đặt đầu / Đặt cuối**: lấy vị trí kim làm đầu/cuối đoạn đang chọn (bấm được cả khi đang phát).
+- **Thêm đoạn**: tạo đoạn mới (B, C…). Bấm vào đoạn trên timeline để chọn. Nút chữ cái mở danh sách đoạn để đổi thứ tự hoặc xóa.
+- **CẮT**: ghép các đoạn thành một file hoặc mỗi đoạn một file. File lưu ở `Movies/VideoCutter`.
+
+Giới hạn của cắt lossless: điểm đầu mỗi đoạn được đưa về keyframe gần nhất phía trước (app hiển thị "Cắt từ …").
+
+## Cấu trúc
+
+| Thư mục | Nội dung |
+| --- | --- |
+| `app/src/main/cpp/cutter_core.c` | Lõi cắt/ghép bằng libavformat, giữ hình–tiếng đồng bộ |
+| `app/src/main/cpp/cutter_jni.c` | Cầu nối JNI |
+| `app/src/main/java/.../ui` | Giao diện Jetpack Compose, ExoPlayer |
+| `scripts/build_ffmpeg_android.sh` | Build FFmpeg chỉ có phần đọc/ghi container (không encoder) |
+| `tests/host` | Test tự động chạy trên Linux/CI |
+| `app/src/androidTest` | Test chạy trên điện thoại |
+
+## Test tự động
+
+- **Trên CI / Linux** (chạy mỗi lần push): `tests/host/run.sh`. Tạo video mẫu (H.264, HEVC xoay dọc, MKV, TS, WebM), cắt và ghép, rồi kiểm tra:
+  mọi gói dữ liệu trùng từng byte với file gốc, âm thanh và video dời cùng một lượng (lệch ≤ 1 ms), mỗi đoạn bắt đầu bằng keyframe, độ dài đúng, file ra giải mã không lỗi.
+- **Trên điện thoại** (cắm cáp, bật Gỡ lỗi USB): `./gradlew connectedAndroidTest`.
+
+## Build trên máy tính
+
+```bash
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
+scripts/build_ffmpeg_android.sh
+./gradlew assembleRelease
+```
+
+Khóa ký trong `app/signing/` chỉ dùng cho bản cá nhân. Muốn dùng khóa riêng, đặt các biến môi trường `SIGNING_KEYSTORE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`.
+
+FFmpeg được dùng theo giấy phép LGPL 2.1.

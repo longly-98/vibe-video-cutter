@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cắt Video</string>
+
+    <string name="add">THÊM</string>
+    <string name="cut">CẮT</string>
+    <string name="open_gallery">Chọn từ Thư viện</string>
+    <string name="open_files">Chọn từ Tệp</string>
+    <string name="empty_hint">Chọn một video để bắt đầu cắt</string>
+    <string name="loading">Đang đọc video…</string>
+    <string name="open_failed">Không mở được video này</string>
+    <string name="no_keyframes">Video không có keyframe, không cắt lossless được</string>
+
+    <string name="add_segment">Thêm đoạn</string>
+    <string name="undo">Hoàn tác</string>
+    <string name="redo">Làm lại</string>
+    <string name="set_start">Đặt đầu</string>
+    <string name="set_end">Đặt cuối</string>
+    <string name="segments">Các đoạn</string>
+    <string name="settings">Cài đặt</string>
+
+    <string name="zoom">Thu phóng</string>
+    <string name="go_segment_start">Về đầu đoạn</string>
+    <string name="go_segment_end">Tới cuối đoạn</string>
+    <string name="prev_frame">Lùi 1 khung (giữ: keyframe trước)</string>
+    <string name="next_frame">Tiến 1 khung (giữ: keyframe sau)</string>
+    <string name="play">Phát</string>
+    <string name="pause">Dừng</string>
+    <string name="speed">Tốc độ</string>
+    <string name="cut_from">Cắt từ %1$s (keyframe)</string>
+
+    <string name="segments_title">Các đoạn đã chọn</string>
+    <string name="segment_label">Đoạn %1$s</string>
+    <string name="segment_range">%1$s → %2$s · %3$s</string>
+    <string name="move_up">Lên</string>
+    <string name="move_down">Xuống</string>
+    <string name="delete">Xóa</string>
+    <string name="close">Đóng</string>
+    <string name="no_segments">Chưa có đoạn nào. Bấm \"Thêm đoạn\".</string>
+
+    <string name="export_title">Xuất video</string>
+    <string name="export_merge">Ghép tất cả đoạn thành một file</string>
+    <string name="export_separate">Mỗi đoạn một file riêng</string>
+    <string name="export_keep_audio">Giữ âm thanh</string>
+    <string name="export_note">Cắt lossless: không mã hóa lại, giữ nguyên chất lượng. Điểm đầu mỗi đoạn được đưa về keyframe gần nhất phía trước.</string>
+    <string name="export_start">Bắt đầu</string>
+    <string name="export_cancel">Hủy</string>
+    <string name="export_merge_progress">Ghép các đoạn</string>
+    <string name="status_waiting">Đang chờ</string>
+    <string name="status_running">Đang cắt %1$d%%</string>
+    <string name="status_saving">Đang lưu %1$d%%</string>
+    <string name="status_done">Xong</string>
+    <string name="status_error">Lỗi: %1$s</string>
+    <string name="status_cancelled">Đã hủy</string>
+    <string name="export_done">Đã lưu vào Movies/VideoCutter</string>
+    <string name="export_open">Mở</string>
+    <string name="export_share">Chia sẻ</string>
+    <string name="export_need_segment">Hãy tạo ít nhất một đoạn</string>
+
+    <string name="settings_language">Ngôn ngữ</string>
+    <string name="settings_about">Giới thiệu</string>
+    <string name="about_text">Cắt video lossless bằng FFmpeg (LGPL 2.1). Phiên bản %1$s.</string>
+    <string name="lang_vi">Tiếng Việt</string>
+    <string name="lang_en">English</string>
+</resources>
