@@ -28,11 +28,22 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class Segment(val id: Long, val startUs: Long, val endUs: Long) {
+/** Một đoạn cắt, thuộc một video nguồn ([sourceId]). */
+data class Segment(val id: Long, val sourceId: Long, val startUs: Long, val endUs: Long) {
     val lengthUs: Long get() = endUs - startUs
 }
 
 data class Thumb(val timeUs: Long, val image: ImageBitmap)
+
+/** Một video trong phiên cắt. */
+data class Source(
+    val id: Long,
+    val uri: Uri,
+    val name: String,
+    val info: VideoInfo,
+    val keyframes: LongArray,
+    val thumbnails: List<Thumb> = emptyList(),
+)
 
 enum class ItemStatus { WAITING, RUNNING, SAVING, DONE, ERROR, CANCELLED }
 
@@ -55,33 +66,53 @@ data class ExportUi(
 )
 
 data class EditorState(
-    val uri: Uri? = null,
-    val fileName: String = "",
-    val info: VideoInfo? = null,
-    val keyframes: LongArray = LongArray(0),
+    val sources: List<Source> = emptyList(),
+    val currentSourceId: Long? = null,
     val loading: Boolean = false,
     val openError: Boolean = false,
+    /** Mọi đoạn của mọi video, theo thứ tự ghép. */
     val segments: List<Segment> = emptyList(),
     val selectedId: Long? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
-    val thumbnails: List<Thumb> = emptyList(),
     val playing: Boolean = false,
     val speed: Float = 1f,
     val export: ExportUi? = null,
 ) {
+    val current: Source? get() = sources.firstOrNull { it.id == currentSourceId }
+    val info: VideoInfo? get() = current?.info
+    val keyframes: LongArray get() = current?.keyframes ?: LongArray(0)
+    val thumbnails: List<Thumb> get() = current?.thumbnails ?: emptyList()
     val durationUs: Long get() = info?.durationUs ?: 0L
-    val selected: Segment? get() = segments.firstOrNull { it.id == selectedId }
+
+    /** Đoạn đang chọn, chỉ khi nó thuộc video đang mở. */
+    val selected: Segment? get() = segments.firstOrNull { it.id == selectedId && it.sourceId == currentSourceId }
+    val currentSegments: List<Segment> get() = segments.filter { it.sourceId == currentSourceId }
+
+    fun labelOf(seg: Segment): String = segmentLetter(segments.indexOfFirst { it.id == seg.id }.coerceAtLeast(0))
+    fun sourceOf(seg: Segment): Source? = sources.firstOrNull { it.id == seg.sourceId }
+
+    /** Các video có đoạn nhưng khác thông số với video của đoạn đầu (không ghép lossless được). */
+    fun mergeMismatch(): Boolean {
+        val used = segments.mapNotNull { sourceOf(it) }.distinctBy { it.id }
+        if (used.size < 2) return false
+        val a = used[0].info
+        return used.drop(1).any { b ->
+            b.info.videoCodec != a.videoCodec || b.info.width != a.width || b.info.height != a.height ||
+                b.info.audioCodec != a.audioCodec || b.info.audioTracks != a.audioTracks
+        }
+    }
 
     /** Keyframe thực tế mà đoạn sẽ bắt đầu (<= start). */
     fun keyframeAtOrBefore(us: Long): Long {
-        if (keyframes.isEmpty()) return us
+        val kf = keyframes
+        if (kf.isEmpty()) return us
         var lo = 0
-        var hi = keyframes.size - 1
-        var best = keyframes[0]
+        var hi = kf.size - 1
+        var best = kf[0]
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            if (keyframes[mid] <= us) { best = keyframes[mid]; lo = mid + 1 } else hi = mid - 1
+            if (kf[mid] <= us) { best = kf[mid]; lo = mid + 1 } else hi = mid - 1
         }
         return best
     }
@@ -93,7 +124,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(EditorState())
     val state: StateFlow<EditorState> = _state.asStateFlow()
 
-    /** Vị trí kim phát (µs). Tách riêng để không vẽ lại cả màn hình mỗi khung. */
+    /** Vị trí kim phát (µs) trong video đang mở. Tách riêng để không vẽ lại cả màn hình. */
     private val _position = MutableStateFlow(0L)
     val position: StateFlow<Long> = _position.asStateFlow()
 
@@ -106,61 +137,118 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    private var sourcePfd: ParcelFileDescriptor? = null
-    private var sourcePath: String? = null
+    /** File đang mở của từng video: sourceId -> (pfd, đường dẫn cho FFmpeg). */
+    private val files = HashMap<Long, Pair<ParcelFileDescriptor, String>>()
+    private val thumbJobs = HashMap<Long, Job>()
     private var tickerJob: Job? = null
-    private var thumbJob: Job? = null
     private var exportJob: Job? = null
     private var nextId = 1L
     private val undoStack = ArrayDeque<Pair<List<Segment>, Long?>>()
     private val redoStack = ArrayDeque<Pair<List<Segment>, Long?>>()
     private var lastScrubSeek = 0L
 
-    // ------------------------------------------------------------------ mở video
+    // ------------------------------------------------------------------ video trong phiên
 
-    fun open(uri: Uri) {
-        player.stop()
-        thumbJob?.cancel()
-        _state.value = EditorState(uri = uri, loading = true)
-        _position.value = 0
-        undoStack.clear(); redoStack.clear()
+    /** Thêm một video vào phiên cắt (video đầu tiên cũng mở bằng hàm này). */
+    fun addVideo(uri: Uri) {
+        if (exportJob?.isActive == true) return
+        _state.update { it.copy(loading = true, openError = false) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    sourcePfd?.close()
                     val (pfd, path) = manager.openSource(uri)
-                    sourcePfd = pfd
-                    sourcePath = path
-                    val json = NativeCutter.probe(path) ?: error("probe")
-                    val info = VideoInfo.parse(json)
-                    val kf = if (info.hasVideo) NativeCutter.keyframes(path) ?: LongArray(0) else LongArray(0)
-                    Triple(info, kf, manager.displayName(uri))
+                    try {
+                        val json = NativeCutter.probe(path) ?: error("probe")
+                        val info = VideoInfo.parse(json)
+                        val kf = if (info.hasVideo) NativeCutter.keyframes(path) ?: LongArray(0) else LongArray(0)
+                        Triple(pfd to path, info, kf) to manager.displayName(uri)
+                    } catch (e: Throwable) {
+                        runCatching { pfd.close() }
+                        throw e
+                    }
                 }
             }
-            result.onSuccess { (info, kf, name) ->
-                val first = Segment(nextId++, 0, info.durationUs)
+            result.onSuccess { (data, name) ->
+                val (file, info, kf) = data
+                val src = Source(nextId++, uri, name, info, kf)
+                files[src.id] = file
+                val first = Segment(nextId++, src.id, 0, info.durationUs)
                 _state.update {
                     it.copy(
-                        info = info, keyframes = kf, fileName = name, loading = false,
-                        segments = listOf(first), selectedId = first.id,
+                        sources = it.sources + src, loading = false,
+                        segments = it.segments + first, selectedId = first.id,
                     )
                 }
-                player.setMediaItem(MediaItem.fromUri(uri))
-                player.prepare()
-                player.setSeekParameters(SeekParameters.EXACT)
-                loadThumbnails(uri, info.durationUs)
+                switchSource(src.id)
+                loadThumbnails(src)
             }.onFailure {
-                _state.update { it.copy(loading = false, openError = true, info = null) }
+                _state.update { it.copy(loading = false, openError = it.sources.isEmpty()) }
             }
         }
     }
 
-    private fun loadThumbnails(uri: Uri, durationUs: Long) {
-        thumbJob = viewModelScope.launch(Dispatchers.IO) {
+    /** Mở video khác trong phiên lên khung xem trước. */
+    fun switchSource(id: Long) {
+        val src = _state.value.sources.firstOrNull { it.id == id } ?: return
+        if (_state.value.currentSourceId == id && player.currentMediaItem != null) return
+        player.pause()
+        player.setMediaItem(MediaItem.fromUri(src.uri))
+        player.prepare()
+        player.setSeekParameters(SeekParameters.EXACT)
+        _position.value = 0
+        _state.update { st ->
+            val keepSel = st.segments.any { it.id == st.selectedId && it.sourceId == id }
+            st.copy(
+                currentSourceId = id,
+                selectedId = if (keepSel) st.selectedId else st.segments.firstOrNull { it.sourceId == id }?.id,
+            )
+        }
+    }
+
+    /** Bỏ một video khỏi phiên, cùng các đoạn của nó. */
+    fun removeSource(id: Long) {
+        if (exportJob?.isActive == true) return
+        thumbJobs.remove(id)?.cancel()
+        files.remove(id)?.first?.let { runCatching { it.close() } }
+        val st = _state.value
+        val rest = st.sources.filter { it.id != id }
+        _state.update {
+            it.copy(
+                sources = rest,
+                segments = it.segments.filter { s -> s.sourceId != id },
+                currentSourceId = if (it.currentSourceId == id) null else it.currentSourceId,
+            )
+        }
+        undoStack.clear(); redoStack.clear()
+        _state.update { it.copy(canUndo = false, canRedo = false) }
+        if (st.currentSourceId == id) {
+            player.stop()
+            player.clearMediaItems()
+            rest.firstOrNull()?.let { switchSource(it.id) }
+        }
+    }
+
+    /** Xóa hết, bắt đầu phiên mới. */
+    fun newSession() {
+        if (exportJob?.isActive == true) return
+        player.stop()
+        player.clearMediaItems()
+        thumbJobs.values.forEach { it.cancel() }
+        thumbJobs.clear()
+        files.values.forEach { runCatching { it.first.close() } }
+        files.clear()
+        undoStack.clear(); redoStack.clear()
+        _position.value = 0
+        _state.value = EditorState()
+    }
+
+    private fun loadThumbnails(src: Source) {
+        thumbJobs[src.id] = viewModelScope.launch(Dispatchers.IO) {
+            val durationUs = src.info.durationUs
             val count = (durationUs / 1_000_000L).toInt().coerceIn(12, 80)
             val retriever = MediaMetadataRetriever()
             try {
-                retriever.setDataSource(getApplication(), uri)
+                retriever.setDataSource(getApplication(), src.uri)
                 val list = ArrayList<Thumb>()
                 for (i in 0 until count) {
                     if (!isActive) break
@@ -172,7 +260,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                         list.add(Thumb(t, bmp.asImageBitmap()))
                         if (i % 4 == 3 || i == count - 1) {
                             val snapshot = list.toList()
-                            _state.update { it.copy(thumbnails = snapshot) }
+                            _state.update { st ->
+                                st.copy(sources = st.sources.map { if (it.id == src.id) it.copy(thumbnails = snapshot) else it })
+                            }
                         }
                     }
                 }
@@ -272,24 +362,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addSegment() {
         val s = _state.value
+        val src = s.current ?: return
         val dur = s.durationUs
         if (dur <= 0) return
         val start = _position.value.coerceIn(0, dur)
         val end = (start + 5_000_000L).coerceAtMost(dur)
         if (end - start < 10_000) return
-        val seg = Segment(nextId++, start, end)
+        val seg = Segment(nextId++, src.id, start, end)
         commit(s.segments + seg, seg.id)
     }
 
     fun setStart() {
         val s = _state.value
+        val src = s.current ?: return
         val dur = s.durationUs
         if (dur <= 0) return
         val p = _position.value.coerceIn(0, dur)
         val sel = s.selected
         if (sel == null) {
-            val seg = Segment(nextId++, p, (p + 5_000_000L).coerceAtMost(dur))
-            commit(s.segments + seg, seg.id)
+            val seg = Segment(nextId++, src.id, p, (p + 5_000_000L).coerceAtMost(dur))
+            if (seg.lengthUs >= 10_000) commit(s.segments + seg, seg.id)
             return
         }
         val end = if (p < sel.endUs - 10_000) sel.endUs else (p + 1_000_000L).coerceAtMost(dur)
@@ -299,6 +391,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setEnd() {
         val s = _state.value
+        val src = s.current ?: return
         val dur = s.durationUs
         if (dur <= 0) return
         val p = _position.value.coerceIn(0, dur)
@@ -306,7 +399,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (sel == null) {
             val start = (p - 5_000_000L).coerceAtLeast(0)
             if (p - start < 10_000) return
-            val seg = Segment(nextId++, start, p)
+            val seg = Segment(nextId++, src.id, start, p)
             commit(s.segments + seg, seg.id)
             return
         }
@@ -316,6 +409,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var dragOrigin: Pair<List<Segment>, Long?>? = null
+    private var handleDragIsStart = true
+    private var handleDragId = -1L
 
     /** Kéo tay nắm đầu/cuối: cập nhật ngay, chỉ ghi vào lịch sử hoàn tác khi thả tay. */
     fun dragHandle(id: Long, isStart: Boolean, timeUs: Long) {
@@ -340,9 +435,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         handleDragId = id
     }
 
-    private var handleDragIsStart = true
-    private var handleDragId = -1L
-
     fun endHandleDrag() {
         val origin = dragOrigin ?: return
         dragOrigin = null
@@ -356,14 +448,29 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Chọn một đoạn; nếu đoạn thuộc video khác thì mở video đó. */
     fun select(id: Long) {
-        _state.update { it.copy(selectedId = id) }
+        val seg = _state.value.segments.firstOrNull { it.id == id } ?: return
+        if (seg.sourceId != _state.value.currentSourceId) {
+            switchSource(seg.sourceId)
+            _state.update { it.copy(selectedId = id) }
+            seekExact(seg.startUs)
+        } else {
+            _state.update { it.copy(selectedId = id) }
+        }
     }
 
     fun deleteSegment(id: Long) {
         val s = _state.value
         val rest = s.segments.filter { it.id != id }
-        commit(rest, if (s.selectedId == id) rest.lastOrNull()?.id else s.selectedId)
+        val nextSel = if (s.selectedId == id) {
+            rest.lastOrNull { it.sourceId == s.currentSourceId }?.id
+        } else s.selectedId
+        commit(rest, nextSel)
+    }
+
+    fun deleteSelected() {
+        _state.value.selected?.let { deleteSegment(it.id) }
     }
 
     fun moveSegment(id: Long, up: Boolean) {
@@ -397,19 +504,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ xuất
 
-    fun startExport(merge: Boolean, keepAudio: Boolean, labelOf: (Int) -> String) {
+    fun startExport(merge: Boolean, keepAudio: Boolean) {
         val s = _state.value
-        val info = s.info ?: return
-        val path = sourcePath ?: return
         val segs = s.segments
         if (segs.isEmpty() || exportJob?.isActive == true) return
+        val srcs = segs.map { s.sourceOf(it) ?: return }
+        val paths = segs.map { files[it.sourceId]?.second ?: return }
         player.pause()
         manager.cancelRequested = false
 
-        val items = segs.indices.map { ExportItem(labelOf(it)) }
+        val labels = segs.indices.map { segmentLetter(it) }
+        val items = labels.map { ExportItem(it) }
         _state.update { it.copy(export = ExportUi(merge = merge, items = items)) }
-        val base = s.fileName.substringBeforeLast('.').ifBlank { "video" }
         val total = segs.sumOf { it.lengthUs }.coerceAtLeast(1)
+        fun baseName(src: Source) = src.name.substringBeforeLast('.').ifBlank { "video" }
 
         fun setItem(i: Int, f: (ExportItem) -> ExportItem) = _state.update { st ->
             val ex = st.export ?: return@update st
@@ -427,7 +535,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     for (i in segs.indices) { before[i] = acc; acc += segs[i].lengthUs }
                     var lastSeg = -1
                     val uri = manager.exportOne(
-                        path, info.format, s.fileName, "${base}_ghep",
+                        paths.toTypedArray(), srcs[0].info.format, srcs[0].name, "${baseName(srcs[0])}_ghep",
                         segs.map { it.startUs }.toLongArray(), segs.map { it.endUs }.toLongArray(), keepAudio,
                         onCutProgress = { seg, f ->
                             if (seg != lastSeg) {
@@ -452,7 +560,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                         setItem(i) { it.copy(status = ItemStatus.RUNNING) }
                         try {
                             val uri = manager.exportOne(
-                                path, info.format, s.fileName, "${base}_${labelOf(i)}",
+                                arrayOf(paths[i]), srcs[i].info.format, srcs[i].name, "${baseName(srcs[i])}_${labels[i]}",
                                 longArrayOf(segs[i].startUs), longArrayOf(segs[i].endUs), keepAudio,
                                 onCutProgress = { _, f -> setItem(i) { it.copy(progress = f * 0.9f) } },
                                 onSaveProgress = { f ->
@@ -502,6 +610,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         manager.cancel()
         player.release()
-        runCatching { sourcePfd?.close() }
+        files.values.forEach { runCatching { it.first.close() } }
     }
 }

@@ -77,41 +77,64 @@ static int fails = 0;
 
 static void progress(void *u, int seg, double f) { (void)u; (void)seg; (void)f; }
 
+static long long json_ll(const char *info, const char *key) {
+    char *d = strstr(info, key);
+    return d ? atoll(d + strlen(key)) : 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc < 5) { fprintf(stderr, "usage: %s in out muxer nseg\n", argv[0]); return 2; }
-    const char *in = argv[1], *out = argv[2], *muxer = argv[3];
-    int nseg = atoi(argv[4]);
-    printf("== %s -> %s (%s), %d đoạn\n", in, out, muxer, nseg);
+    if (argc < 5) { fprintf(stderr, "usage: %s out muxer nseg in1 [in2 ...]\n", argv[0]); return 2; }
+    const char *out = argv[1], *muxer = argv[2];
+    int nseg = atoi(argv[3]);
+    int nin = argc - 4;
+    char **ins = argv + 4;
+    const char *in = ins[0];
+    const int expect_incompat = getenv("EXPECT_INCOMPATIBLE") != NULL;
+    printf("== %d file -> %s (%s), %d đoạn%s\n", nin, out, muxer, nseg, expect_incompat ? " (mong đợi báo khác thông số)" : "");
 
     char info[1024];
     if (cut_probe(in, info, sizeof(info)) != 0) { printf("  FAIL: probe\n"); return 1; }
     printf("  probe: %s\n", info);
-    char *d = strstr(info, "\"durationUs\":");
-    long long dur = d ? atoll(d + 13) : 0;
     char *f = strstr(info, "\"fps\":");
     double fps = f ? atof(f + 6) : 30;
     int64_t frame_us = (int64_t)(1e6 / (fps > 0 ? fps : 30));
 
-    int64_t *kf; int nkf;
-    if (cut_keyframes(in, &kf, &nkf) != 0 || nkf == 0) { printf("  FAIL: keyframes\n"); return 1; }
-    printf("  %d keyframe, đầu tiên %lld us\n", nkf, (long long)kf[0]);
+    /* Keyframe và thời lượng của từng file nguồn */
+    int64_t *kfs[8]; int nkfs[8]; long long durs[8];
+    for (int i = 0; i < nin && i < 8; i++) {
+        char inf[1024];
+        if (cut_probe(ins[i], inf, sizeof(inf)) != 0) { printf("  FAIL: probe %s\n", ins[i]); return 1; }
+        durs[i] = json_ll(inf, "\"durationUs\":");
+        if (cut_keyframes(ins[i], &kfs[i], &nkfs[i]) != 0 || nkfs[i] == 0) { printf("  FAIL: keyframes\n"); return 1; }
+    }
+    printf("  %d keyframe, đầu tiên %lld us\n", nkfs[0], (long long)kfs[0][0]);
 
-    /* Các đoạn rải đều, điểm đầu cố ý không trùng keyframe. */
-    CutSegment segs[8];
+    /* Các đoạn rải đều, điểm đầu cố ý không trùng keyframe; đoạn i lấy từ file i % nin. */
+    CutPart segs[8];
+    int64_t *kf; int nkf;
     for (int i = 0; i < nseg; i++) {
+        int src_i = i % nin;
+        long long dur = durs[src_i];
         double a = (double)(2 * i + 1) / (2 * nseg + 1);
         double b = (double)(2 * i + 2) / (2 * nseg + 1);
+        segs[i].path = ins[src_i];
         segs[i].start_us = (int64_t)(dur * a) + 123457;
         segs[i].end_us = (int64_t)(dur * b) + 7777;
     }
     volatile int cancel = 0;
     char err[256] = {0};
-    int ret = cut_export(in, out, muxer, segs, nseg, 1, progress, NULL, &cancel, err, sizeof(err));
+    int ret = cut_export_parts(segs, nseg, out, muxer, 1, progress, NULL, &cancel, err, sizeof(err));
+    if (expect_incompat) {
+        CHECK(ret == CUT_ERR_INCOMPATIBLE, "mong đợi báo khác thông số, nhận %d", ret);
+        printf("  thông báo: %s\n", err);
+        printf(fails ? "  => KHÔNG ĐẠT\n" : "  => ĐẠT\n");
+        return fails ? 1 : 0;
+    }
     if (ret != 0) { printf("  FAIL: export %d %s\n", ret, err); return 1; }
 
     PktList src = {0}, dst = {0};
     int64_t s0, o0;
-    read_packets(in, &src, &s0);
+    for (int i = 0; i < nin; i++) read_packets(ins[i], &src, &s0);
     read_packets(out, &dst, &o0);
     qsort(dst.p, dst.n, sizeof(Pkt), cmp_pts);
     printf("  gói nguồn %d, gói ra %d\n", src.n, dst.n);
@@ -162,6 +185,7 @@ int main(int argc, char **argv) {
 
     for (int i = 0; i < segs_found && i < nseg && i < 16; i++) {
         /* K = keyframe <= điểm đầu */
+        kf = kfs[i % nin]; nkf = nkfs[i % nin];
         int64_t K = kf[0];
         for (int k = 0; k < nkf; k++) if (kf[k] <= segs[i].start_us) K = kf[k];
         int64_t want = segs[i].end_us - K;

@@ -10,13 +10,15 @@ App Android cắt và ghép video **lossless**: chỉ sao chép dữ liệu, kh�
 
 ## Cách dùng
 
-- **THÊM**: mở video từ Thư viện hoặc Tệp.
+- **THÊM**: thêm video từ Thư viện hoặc Tệp. Thêm được nhiều video vào cùng một phiên; hàng chip phía trên khung xem trước để chuyển giữa các video (dấu × để bỏ một video, "Phiên mới" trong menu THÊM để bỏ hết).
 - Vuốt timeline để tua, chụm hai ngón để thu phóng. Kim trắng ở giữa là vị trí hiện tại.
 - Nút ◀◀ / ▶▶: lùi/tiến 1 khung; **giữ** để nhảy tới keyframe trước/sau. Vạch xanh dưới timeline là keyframe.
 - **Đặt đầu / Đặt cuối**: lấy vị trí kim làm đầu/cuối đoạn đang chọn (bấm được cả khi đang phát).
 - **Kéo thả**: kéo tay nắm vàng ở hai đầu đoạn đang chọn để chỉnh đầu/cuối. Thả tay thì kim nhảy tới đó để chỉnh tiếp từng khung.
 - **Thêm đoạn**: tạo đoạn mới (B, C…). Bấm vào đoạn trên timeline để chọn. Nút chữ cái mở danh sách đoạn để đổi thứ tự hoặc xóa.
-- **CẮT**: ghép các đoạn thành một file hoặc mỗi đoạn một file. File lưu ở `Movies/VideoCutter`.
+- **Xóa đoạn**: xóa đoạn đang chọn (nút ở thanh dưới), hoặc xóa bất kỳ đoạn nào trong danh sách đoạn.
+- **CẮT**: ghép các đoạn (kể cả từ nhiều video, theo thứ tự trong danh sách đoạn) thành một file, hoặc mỗi đoạn một file. File lưu ở `Movies/VideoCutter`. Ghép nhiều video lossless chỉ được khi các video cùng codec, độ phân giải và thông số âm thanh (vd. cùng quay bằng một máy, cùng chế độ); nếu khác, app báo và bạn chọn xuất mỗi đoạn một file.
+- Cài đặt (ngôn ngữ) ở nút ⋮ góc trên bên phải.
 
 Giới hạn của cắt lossless: điểm đầu mỗi đoạn được đưa về keyframe gần nhất phía trước (app hiển thị "Cắt từ …").
 

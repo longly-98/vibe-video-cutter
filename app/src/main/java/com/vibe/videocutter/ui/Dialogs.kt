@@ -71,6 +71,13 @@ fun SegmentsDialog(state: EditorState, vm: EditorViewModel, onDismiss: () -> Uni
                                     stringResource(R.string.segment_range, formatTime(s.startUs), formatTime(s.endUs), formatTime(s.lengthUs)),
                                     fontSize = 12.sp,
                                 )
+                                if (state.sources.size > 1) {
+                                    val idx = state.sources.indexOfFirst { it.id == s.sourceId }
+                                    Text(
+                                        "${idx + 1}. ${state.sourceOf(s)?.name ?: ""}",
+                                        fontSize = 12.sp, color = Color.Gray, maxLines = 1,
+                                    )
+                                }
                             }
                             IconButton(onClick = { vm.moveSegment(s.id, true) }, enabled = i > 0) {
                                 Icon(Icons.Default.ArrowUpward, stringResource(R.string.move_up))
@@ -120,6 +127,10 @@ fun ExportDialog(
                             Text(stringResource(R.string.export_keep_audio))
                         }
                         Spacer(Modifier.width(4.dp))
+                        if (merge && state.mergeMismatch()) {
+                            Text(stringResource(R.string.merge_mismatch), fontSize = 13.sp, color = DropColor,
+                                modifier = Modifier.padding(bottom = 6.dp))
+                        }
                         Text(stringResource(R.string.export_note), fontSize = 12.sp)
                     }
                 } else {

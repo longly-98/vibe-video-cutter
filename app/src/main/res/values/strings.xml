@@ -62,4 +62,9 @@
     <string name="about_text">Cắt video lossless bằng FFmpeg (LGPL 2.1). Phiên bản %1$s.</string>
     <string name="lang_vi">Tiếng Việt</string>
     <string name="lang_en">English</string>
+    <string name="add_video">Thêm video</string>
+    <string name="new_session">Phiên mới (bỏ hết video)</string>
+    <string name="remove_video">Bỏ video này khỏi phiên</string>
+    <string name="delete_segment">Xóa đoạn</string>
+    <string name="merge_mismatch">Các video khác codec, độ phân giải hoặc âm thanh nên không ghép lossless được. Hãy chọn \"Mỗi đoạn một file\".</string>
 </resources>

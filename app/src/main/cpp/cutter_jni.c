@@ -63,22 +63,29 @@ static void progress_cb(void *user, int seg, double f) {
     if ((*c->env)->ExceptionCheck(c->env)) (*c->env)->ExceptionClear(c->env);
 }
 
-/* Trả null nếu thành công, ngược lại là thông báo lỗi ("CANCELLED" nếu bị hủy). */
+/* Mỗi đoạn i lấy từ jpaths[i]. Trả null nếu thành công, ngược lại là thông báo lỗi
+ * ("CANCELLED" nếu bị hủy). */
 JNIEXPORT jstring JNICALL
-Java_com_vibe_videocutter_core_NativeCutter_export(JNIEnv *env, jobject thiz, jstring jin,
+Java_com_vibe_videocutter_core_NativeCutter_export(JNIEnv *env, jobject thiz, jobjectArray jpaths,
                                                     jstring jout, jstring jmuxer,
                                                     jlongArray jstarts, jlongArray jends,
                                                     jboolean keep_audio, jobject listener) {
     (void)thiz;
     g_cancel = 0;
     jsize n = (*env)->GetArrayLength(env, jstarts);
-    if (n <= 0 || n != (*env)->GetArrayLength(env, jends))
+    if (n <= 0 || n != (*env)->GetArrayLength(env, jends) || n != (*env)->GetArrayLength(env, jpaths))
         return (*env)->NewStringUTF(env, "Danh sách đoạn không hợp lệ");
 
-    CutSegment *segs = calloc((size_t)n, sizeof(CutSegment));
+    CutPart *parts = calloc((size_t)n, sizeof(CutPart));
+    jstring *jstrs = calloc((size_t)n, sizeof(jstring));
     jlong *s = (*env)->GetLongArrayElements(env, jstarts, NULL);
     jlong *e = (*env)->GetLongArrayElements(env, jends, NULL);
-    for (jsize i = 0; i < n; i++) { segs[i].start_us = s[i]; segs[i].end_us = e[i]; }
+    for (jsize i = 0; i < n; i++) {
+        jstrs[i] = (jstring)(*env)->GetObjectArrayElement(env, jpaths, i);
+        parts[i].path = (*env)->GetStringUTFChars(env, jstrs[i], NULL);
+        parts[i].start_us = s[i];
+        parts[i].end_us = e[i];
+    }
     (*env)->ReleaseLongArrayElements(env, jstarts, s, JNI_ABORT);
     (*env)->ReleaseLongArrayElements(env, jends, e, JNI_ABORT);
 
@@ -88,16 +95,19 @@ Java_com_vibe_videocutter_core_NativeCutter_export(JNIEnv *env, jobject thiz, js
         ctx.method = (*env)->GetMethodID(env, cls, "onProgress", "(IF)V");
     }
 
-    const char *in = (*env)->GetStringUTFChars(env, jin, NULL);
     const char *out = (*env)->GetStringUTFChars(env, jout, NULL);
     const char *mux = (*env)->GetStringUTFChars(env, jmuxer, NULL);
     char err[512] = {0};
-    int ret = cut_export(in, out, mux, segs, (int)n, keep_audio ? 1 : 0, progress_cb, &ctx,
-                         &g_cancel, err, sizeof(err));
-    (*env)->ReleaseStringUTFChars(env, jin, in);
+    int ret = cut_export_parts(parts, (int)n, out, mux, keep_audio ? 1 : 0, progress_cb, &ctx,
+                               &g_cancel, err, sizeof(err));
     (*env)->ReleaseStringUTFChars(env, jout, out);
     (*env)->ReleaseStringUTFChars(env, jmuxer, mux);
-    free(segs);
+    for (jsize i = 0; i < n; i++) {
+        (*env)->ReleaseStringUTFChars(env, jstrs[i], parts[i].path);
+        (*env)->DeleteLocalRef(env, jstrs[i]);
+    }
+    free(jstrs);
+    free(parts);
 
     if (ret == 0) return NULL;
     if (ret == CUT_ERR_CANCELLED) return (*env)->NewStringUTF(env, "CANCELLED");

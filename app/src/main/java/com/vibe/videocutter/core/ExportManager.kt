@@ -31,11 +31,11 @@ class ExportManager(private val context: Context) {
     }
 
     /**
-     * Cắt [starts]/[ends] từ [srcPath] vào một file tạm rồi lưu vào Movies/VideoCutter.
+     * Cắt các đoạn (đoạn i lấy từ srcPaths[i]) vào một file tạm rồi lưu vào Movies/VideoCutter.
      * Trả Uri của file đã lưu. Ném [CancelledException] nếu bị hủy.
      */
     fun exportOne(
-        srcPath: String,
+        srcPaths: Array<String>,
         format: String,
         sourceName: String,
         outBaseName: String,
@@ -48,14 +48,14 @@ class ExportManager(private val context: Context) {
         val listener = ProgressListener { s, f -> onCutProgress(s, f) }
         var target = Containers.pick(format, sourceName)
         var tmp = tempFile(target.ext)
-        var err = NativeCutter.export(srcPath, tmp.absolutePath, target.muxer, starts, ends, keepAudio, listener)
+        var err = NativeCutter.export(srcPaths, tmp.absolutePath, target.muxer, starts, ends, keepAudio, listener)
         if (err == NativeCutter.CANCELLED) { tmp.delete(); throw CancelledException() }
-        if (err != null && target != Containers.MKV) {
+        if (err != null && err.startsWith("Muxer") && target != Containers.MKV) {
             // Container gốc không chứa được các track này: thử lại với MKV (nhận gần như mọi codec).
             tmp.delete()
             target = Containers.MKV
             tmp = tempFile(target.ext)
-            err = NativeCutter.export(srcPath, tmp.absolutePath, target.muxer, starts, ends, keepAudio, listener)
+            err = NativeCutter.export(srcPaths, tmp.absolutePath, target.muxer, starts, ends, keepAudio, listener)
             if (err == NativeCutter.CANCELLED) { tmp.delete(); throw CancelledException() }
         }
         if (err != null) { tmp.delete(); throw IOException(err) }

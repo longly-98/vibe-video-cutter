@@ -203,8 +203,18 @@ typedef struct {
     int out_index;          /* -1 = bỏ track này */
     int is_master;
     int done;               /* đã qua điểm cuối của đoạn hiện tại */
-    int64_t last_dts;       /* dts cuối đã ghi (time base đầu ra) */
-} StreamState;
+} InState;
+
+typedef struct {
+    AVFormatContext *ic;
+    const char *path;
+    InState *st;
+    int master;             /* track chính (video, hoặc âm thanh nếu không có video) */
+    int video;
+    int64_t start0;         /* thời điểm bắt đầu của file (µs) */
+    int64_t *kf;
+    int nkf;
+} Input;
 
 static int keep_codec_tag(const AVOutputFormat *ofmt, const AVCodecParameters *par) {
     unsigned int tmp;
@@ -213,84 +223,152 @@ static int keep_codec_tag(const AVOutputFormat *ofmt, const AVCodecParameters *p
            !av_codec_get_tag2(ofmt->codec_tag, par->codec_id, &tmp);
 }
 
-int cut_export(const char *in_path, const char *out_path, const char *muxer,
-               const CutSegment *segs, int nseg, int keep_audio,
-               cut_progress_fn cb, void *user, volatile int *cancel,
-               char *err, size_t errcap) {
-    if (!in_path || !out_path || !segs || nseg <= 0) {
+static void close_input(Input *in) {
+    if (in->ic) avformat_close_input(&in->ic);
+    free(in->st);
+    free(in->kf);
+    memset(in, 0, sizeof(*in));
+}
+
+/* Chọn các track sẽ giữ theo thứ tự: video trước, rồi các track âm thanh. */
+static int pick_tracks(AVFormatContext *ic, int keep_audio, int *list, int *video, int *master) {
+    int n = 0;
+    *video = find_video(ic);
+    *master = *video >= 0 ? *video : find_audio(ic);
+    if (*video >= 0) list[n++] = *video;
+    for (unsigned i = 0; i < ic->nb_streams && n < 64; i++) {
+        if (ic->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+        if ((int)i == *master || keep_audio) list[n++] = (int)i;
+    }
+    return n;
+}
+
+/* Hai track có ghép lossless được không (cùng codec, thông số, extradata). */
+static const char *incompatible(const AVCodecParameters *a, const AVCodecParameters *b) {
+    if (a->codec_type != b->codec_type) return "loại track";
+    if (a->codec_id != b->codec_id) return "codec";
+    if (a->codec_type == AVMEDIA_TYPE_VIDEO) {
+        if (a->width != b->width || a->height != b->height) return "độ phân giải";
+    } else if (a->codec_type == AVMEDIA_TYPE_AUDIO) {
+        if (a->sample_rate != b->sample_rate) return "tần số âm thanh";
+        if (a->ch_layout.nb_channels != b->ch_layout.nb_channels) return "số kênh âm thanh";
+    }
+    if (a->extradata_size != b->extradata_size ||
+        (a->extradata_size > 0 && memcmp(a->extradata, b->extradata, a->extradata_size) != 0))
+        return "thông số mã hóa";
+    return NULL;
+}
+
+/* Mở một file nguồn và nối các track của nó vào các track đầu ra. */
+static int open_part_input(Input *in, const char *path, AVFormatContext *oc,
+                           AVCodecParameters **ref, int nref, int keep_audio, int part,
+                           char *err, size_t errcap) {
+    int ret = open_input(path, &in->ic);
+    if (ret < 0) { set_err(err, errcap, "Không mở được file nguồn", ret); return ret; }
+    in->path = path;
+    in->start0 = file_start_us(in->ic);
+    in->st = calloc(in->ic->nb_streams, sizeof(InState));
+    if (!in->st) return AVERROR(ENOMEM);
+    for (unsigned i = 0; i < in->ic->nb_streams; i++) in->st[i].out_index = -1;
+
+    int list[64];
+    int n = pick_tracks(in->ic, keep_audio, list, &in->video, &in->master);
+    if (in->master < 0) {
+        set_err(err, errcap, "Không có track video/âm thanh", 0);
+        return CUT_ERR_NO_STREAM;
+    }
+    if (n != nref) {
+        snprintf(err, errcap, "Đoạn %d: video có số track khác video đầu tiên, không ghép lossless được", part + 1);
+        return CUT_ERR_INCOMPATIBLE;
+    }
+    for (int k = 0; k < n; k++) {
+        const char *why = incompatible(ref[k], in->ic->streams[list[k]]->codecpar);
+        if (why) {
+            snprintf(err, errcap, "Đoạn %d: video khác %s so với đoạn đầu, không ghép lossless được", part + 1, why);
+            return CUT_ERR_INCOMPATIBLE;
+        }
+        in->st[list[k]].out_index = k;
+        in->st[list[k]].is_master = list[k] == in->master;
+    }
+    (void)oc;
+    if (in->video >= 0) {
+        ret = keyframes_abs(path, &in->kf, &in->nkf);
+        if (ret < 0) { set_err(err, errcap, "Không đọc được keyframe", ret); return ret; }
+        if (in->nkf == 0) { set_err(err, errcap, "Video không có keyframe", 0); return CUT_ERR_NO_STREAM; }
+    }
+    return 0;
+}
+
+int cut_export_parts(const CutPart *parts, int nparts, const char *out_path, const char *muxer,
+                     int keep_audio, cut_progress_fn cb, void *user, volatile int *cancel,
+                     char *err, size_t errcap) {
+    if (!parts || nparts <= 0 || !out_path) {
         set_err(err, errcap, "Tham số không hợp lệ", 0);
         return CUT_ERR_BAD_ARGS;
     }
-    for (int i = 0; i < nseg; i++) {
-        if (segs[i].end_us <= segs[i].start_us) {
+    for (int i = 0; i < nparts; i++) {
+        if (!parts[i].path || parts[i].end_us <= parts[i].start_us) {
             set_err(err, errcap, "Đoạn rỗng hoặc ngược", 0);
             return CUT_ERR_BAD_ARGS;
         }
     }
 
     int ret;
-    AVFormatContext *ic = NULL, *oc = NULL;
-    StreamState *ss = NULL;
+    Input in = {0};
+    AVFormatContext *oc = NULL;
+    AVCodecParameters *ref[64] = {0};
+    int64_t last_dts[64];
+    int nout = 0;
     AVPacket *pkt = NULL;
     AVPacket **queue = NULL;
     int qn = 0;
-    int64_t *kf = NULL;
-    int nkf = 0;
     int header_written = 0;
     int64_t total_written = 0;
 
-    ret = open_input(in_path, &ic);
-    if (ret < 0) { set_err(err, errcap, "Không mở được file nguồn", ret); goto end; }
-
-    const int64_t start0 = file_start_us(ic);
-    const int v = find_video(ic);
-    int master = v;
-    if (master < 0) master = find_audio(ic);
-    if (master < 0) {
-        ret = CUT_ERR_NO_STREAM;
-        set_err(err, errcap, "Không có track video/âm thanh", 0);
-        goto end;
-    }
-    if (v >= 0) {
-        ret = keyframes_abs(in_path, &kf, &nkf);
-        if (ret < 0) { set_err(err, errcap, "Không đọc được keyframe", ret); goto end; }
-        if (nkf == 0) {
-            ret = CUT_ERR_NO_STREAM;
-            set_err(err, errcap, "Video không có keyframe", 0);
+    /* Track đầu ra lấy theo file của đoạn đầu tiên. */
+    {
+        AVFormatContext *first = NULL;
+        ret = open_input(parts[0].path, &first);
+        if (ret < 0) { set_err(err, errcap, "Không mở được file nguồn", ret); goto end; }
+        ret = avformat_alloc_output_context2(&oc, NULL, muxer, out_path);
+        if (ret < 0 || !oc) {
+            avformat_close_input(&first);
+            set_err(err, errcap, "Không tạo được file đích", ret);
+            if (ret >= 0) ret = AVERROR(EINVAL);
             goto end;
         }
+        int list[64], v, m;
+        nout = pick_tracks(first, keep_audio, list, &v, &m);
+        if (m < 0) {
+            avformat_close_input(&first);
+            ret = CUT_ERR_NO_STREAM;
+            set_err(err, errcap, "Không có track video/âm thanh", 0);
+            goto end;
+        }
+        for (int k = 0; k < nout; k++) {
+            AVStream *ist = first->streams[list[k]];
+            AVStream *ost = avformat_new_stream(oc, NULL);
+            ref[k] = avcodec_parameters_alloc();
+            if (!ost || !ref[k]) { ret = AVERROR(ENOMEM); avformat_close_input(&first); goto end; }
+            avcodec_parameters_copy(ref[k], ist->codecpar);
+            ret = avcodec_parameters_copy(ost->codecpar, ist->codecpar);
+            if (ret < 0) { avformat_close_input(&first); set_err(err, errcap, "Không chép được thông số track", ret); goto end; }
+            if (!keep_codec_tag(oc->oformat, ist->codecpar)) ost->codecpar->codec_tag = 0;
+            ost->time_base = ist->time_base;
+            ost->disposition = ist->disposition;
+            av_dict_copy(&ost->metadata, ist->metadata, 0);
+            ost->avg_frame_rate = ist->avg_frame_rate;
+            ost->r_frame_rate = ist->r_frame_rate;
+            ost->sample_aspect_ratio = ist->sample_aspect_ratio;
+            last_dts[k] = AV_NOPTS_VALUE;
+        }
+        av_dict_copy(&oc->metadata, first->metadata, 0);
+        avformat_close_input(&first);
     }
 
-    ret = avformat_alloc_output_context2(&oc, NULL, muxer, out_path);
-    if (ret < 0 || !oc) { set_err(err, errcap, "Không tạo được file đích", ret); goto end; }
-
-    ss = calloc(ic->nb_streams, sizeof(StreamState));
     queue = calloc(MAX_QUEUE, sizeof(AVPacket *));
     pkt = av_packet_alloc();
-    if (!ss || !queue || !pkt) { ret = AVERROR(ENOMEM); set_err(err, errcap, "Hết bộ nhớ", ret); goto end; }
-
-    for (unsigned i = 0; i < ic->nb_streams; i++) {
-        AVStream *ist = ic->streams[i];
-        enum AVMediaType t = ist->codecpar->codec_type;
-        ss[i].out_index = -1;
-        ss[i].last_dts = AV_NOPTS_VALUE;
-        int keep = ((int)i == v) || ((int)i == master) || (keep_audio && t == AVMEDIA_TYPE_AUDIO);
-        if (!keep) continue;
-        AVStream *ost = avformat_new_stream(oc, NULL);
-        if (!ost) { ret = AVERROR(ENOMEM); goto end; }
-        ret = avcodec_parameters_copy(ost->codecpar, ist->codecpar);
-        if (ret < 0) { set_err(err, errcap, "Không chép được thông số track", ret); goto end; }
-        if (!keep_codec_tag(oc->oformat, ist->codecpar)) ost->codecpar->codec_tag = 0;
-        ost->time_base = ist->time_base;
-        ost->disposition = ist->disposition;
-        av_dict_copy(&ost->metadata, ist->metadata, 0);
-        ost->avg_frame_rate = ist->avg_frame_rate;
-        ost->r_frame_rate = ist->r_frame_rate;
-        ost->sample_aspect_ratio = ist->sample_aspect_ratio;
-        ss[i].out_index = ost->index;
-        ss[i].is_master = (int)i == master;
-    }
-    av_dict_copy(&oc->metadata, ic->metadata, 0);
+    if (!queue || !pkt) { ret = AVERROR(ENOMEM); set_err(err, errcap, "Hết bộ nhớ", ret); goto end; }
 
     if (!(oc->oformat->flags & AVFMT_NOFILE)) {
         ret = avio_open(&oc->pb, out_path, AVIO_FLAG_WRITE);
@@ -300,28 +378,35 @@ int cut_export(const char *in_path, const char *out_path, const char *muxer,
     if (ret < 0) { set_err(err, errcap, "Muxer không nhận các track này", ret); goto end; }
     header_written = 1;
 
-    AVRational master_fr = v >= 0 ? av_guess_frame_rate(ic, ic->streams[v], NULL) : (AVRational){0, 1};
-    int64_t frame_us = (master_fr.num > 0 && master_fr.den > 0)
-                           ? av_rescale_q(1, av_inv_q(master_fr), US_Q) : 20000;
-
     int64_t prev_end_out_us = 0;        /* điểm kết thúc video (pts+dur) đã ghi, µs đầu ra */
     int64_t last_master_dts_out_us = AV_NOPTS_VALUE;
     int64_t last_progress = 0;
+    const int master_out = 0;           /* track chính luôn là track đầu ra số 0 */
 
-    for (int si = 0; si < nseg; si++) {
-        const int64_t S = segs[si].start_us + start0;
-        const int64_t E = segs[si].end_us + start0;
+    for (int si = 0; si < nparts; si++) {
+        if (!in.ic || strcmp(in.path, parts[si].path) != 0) {
+            close_input(&in);
+            ret = open_part_input(&in, parts[si].path, oc, ref, nout, keep_audio, si, err, errcap);
+            if (ret < 0) goto end;
+        }
+        AVFormatContext *ic = in.ic;
+        const int v = in.video;
+        AVRational fr = v >= 0 ? av_guess_frame_rate(ic, ic->streams[v], NULL) : (AVRational){0, 1};
+        int64_t frame_us = (fr.num > 0 && fr.den > 0) ? av_rescale_q(1, av_inv_q(fr), US_Q) : 20000;
+
+        const int64_t S = parts[si].start_us + in.start0;
+        const int64_t E = parts[si].end_us + in.start0;
 
         /* Quy tắc 1: chọn keyframe K <= S. */
         int64_t K_target = S;
         if (v >= 0) {
-            K_target = kf[0];
-            for (int k = 0; k < nkf; k++) {
-                if (kf[k] <= S) K_target = kf[k]; else break;
+            K_target = in.kf[0];
+            for (int k = 0; k < in.nkf; k++) {
+                if (in.kf[k] <= S) K_target = in.kf[k]; else break;
             }
             if (K_target >= E) {
                 ret = CUT_ERR_EMPTY;
-                set_err(err, errcap, "Đoạn không chứa keyframe nào", 0);
+                snprintf(err, errcap, "Đoạn %d không chứa keyframe nào", si + 1);
                 goto end;
             }
         }
@@ -329,12 +414,12 @@ int cut_export(const char *in_path, const char *out_path, const char *muxer,
         /* Tua sớm hơn K một chút: một số định dạng (TS, MKV) tua không chính xác,
          * có thể rơi sau K. Các gói trước K sẽ bị bỏ qua bên dưới. */
         int64_t seek_to = K_target - SEEK_MARGIN_US;
-        if (seek_to < start0) seek_to = start0;
+        if (seek_to < in.start0) seek_to = in.start0;
         ret = av_seek_frame(ic, -1, seek_to, AVSEEK_FLAG_BACKWARD);
         if (ret < 0) ret = av_seek_frame(ic, -1, seek_to, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
         if (ret < 0) { set_err(err, errcap, "Không tua được tới điểm cắt", ret); goto end; }
 
-        for (unsigned i = 0; i < ic->nb_streams; i++) ss[i].done = 0;
+        for (unsigned i = 0; i < ic->nb_streams; i++) in.st[i].done = 0;
         int started = 0;
         int64_t K = K_target;
         int64_t base_us = 0;
@@ -344,150 +429,135 @@ int cut_export(const char *in_path, const char *out_path, const char *muxer,
         for (;;) {
             if (cancel && *cancel) { ret = CUT_ERR_CANCELLED; set_err(err, errcap, "Đã hủy", 0); goto end; }
 
+            int draining = 0;          /* đang ghi các gói chờ */
+            AVPacket *cur = pkt;
             ret = av_read_frame(ic, pkt);
             if (ret == AVERROR_EOF) { ret = 0; break; }
             if (ret < 0) { set_err(err, errcap, "Lỗi đọc file nguồn", ret); goto end; }
 
-            const int idx = pkt->stream_index;
-            if (idx < 0 || (unsigned)idx >= ic->nb_streams || ss[idx].out_index < 0 || ss[idx].done) {
+            int idx = pkt->stream_index;
+            if (idx < 0 || (unsigned)idx >= ic->nb_streams || in.st[idx].out_index < 0 || in.st[idx].done) {
                 av_packet_unref(pkt);
                 goto check_done;
             }
-            AVStream *ist = ic->streams[idx];
-            int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
-            if (ts == AV_NOPTS_VALUE) { av_packet_unref(pkt); goto check_done; }
-            int64_t ts_us = av_rescale_q(ts, ist->time_base, US_Q);
-            int64_t dts_us = pkt->dts != AV_NOPTS_VALUE ? av_rescale_q(pkt->dts, ist->time_base, US_Q) : ts_us;
-
-            if (ss[idx].is_master) {
-                if (!started) {
-                    int is_key = (pkt->flags & AV_PKT_FLAG_KEY) || v < 0;
-                    if (!is_key || ts_us < K_target - 1000) { av_packet_unref(pkt); continue; }
-                    started = 1;
-                    K = ts_us;
-                    /* Quy tắc 6: base sao cho đoạn này nối liền đoạn trước, dts tăng dần. */
-                    base_us = prev_end_out_us;
-                    if (last_master_dts_out_us != AV_NOPTS_VALUE) {
-                        int64_t need = last_master_dts_out_us + 1 + (K - dts_us);
-                        if (need > base_us) base_us = need;
-                    }
-                    /* Đẩy các gói đang chờ (âm thanh đọc trước keyframe) có pts >= K. */
-                    for (int q = 0; q < qn; q++) {
-                        AVPacket *qp = queue[q];
-                        AVStream *qs = ic->streams[qp->stream_index];
-                        int64_t qts = qp->pts != AV_NOPTS_VALUE ? qp->pts : qp->dts;
-                        int64_t qus = av_rescale_q(qts, qs->time_base, US_Q);
-                        if (qus >= K && qus < E && !ss[qp->stream_index].done) {
-                            AVPacket *tmp = qp;
-                            /* ghi gói chờ: dùng cùng logic như bên dưới */
-                            int sidx = tmp->stream_index;
-                            AVStream *ost = oc->streams[ss[sidx].out_index];
-                            av_packet_rescale_ts(tmp, qs->time_base, ost->time_base);
-                            int64_t off = av_rescale_q(base_us - K, US_Q, ost->time_base);
-                            if (tmp->pts != AV_NOPTS_VALUE) tmp->pts += off;
-                            if (tmp->dts != AV_NOPTS_VALUE) tmp->dts += off;
-                            if (tmp->dts != AV_NOPTS_VALUE && ss[sidx].last_dts != AV_NOPTS_VALUE &&
-                                tmp->dts <= ss[sidx].last_dts) {
-                                av_packet_free(&queue[q]);
-                                continue;
-                            }
-                            if (tmp->dts != AV_NOPTS_VALUE) ss[sidx].last_dts = tmp->dts;
-                            tmp->stream_index = ss[sidx].out_index;
-                            tmp->pos = -1;
-                            ret = av_interleaved_write_frame(oc, tmp);
-                            av_packet_free(&queue[q]);
-                            if (ret < 0) { set_err(err, errcap, "Lỗi ghi file", ret); goto end; }
-                            seg_written++;
-                        } else {
-                            av_packet_free(&queue[q]);
-                        }
-                    }
-                    qn = 0;
-                } else if (v >= 0 && !(pkt->flags & AV_PKT_FLAG_KEY) && pkt->pts != AV_NOPTS_VALUE &&
-                           ts_us < K) {
-                    /* Khung đứng trước K (vd. RASL của HEVC open-GOP) tham chiếu GOP trước,
-                     * không giải mã được: bỏ. */
-                    av_packet_unref(pkt);
-                    continue;
-                } else if ((v >= 0 ? dts_us : ts_us) >= E) {
-                    /* Quy tắc 4: dừng theo dts để không cắt mất khung mà B-frame cần. */
-                    ss[idx].done = 1;
-                    av_packet_unref(pkt);
-                    goto check_done;
-                }
-            } else {
-                /* Track phụ (âm thanh). Quy tắc 5: dừng ở cùng điểm cuối. */
-                if (ts_us >= E) {
-                    ss[idx].done = 1;
-                    av_packet_unref(pkt);
-                    goto check_done;
-                }
-                if (!started) {
-                    if (ts_us >= K_target - 5000 && qn < MAX_QUEUE) {
-                        queue[qn] = av_packet_clone(pkt);
-                        if (queue[qn]) qn++;
-                    }
-                    av_packet_unref(pkt);
-                    continue;
-                }
-                if (ts_us < K) { av_packet_unref(pkt); continue; }
-            }
-
             {
-                /* Quy tắc 2: cùng một độ dời (base - K) cho mọi track. */
-                AVStream *ost = oc->streams[ss[idx].out_index];
-                av_packet_rescale_ts(pkt, ist->time_base, ost->time_base);
-                int64_t off = av_rescale_q(base_us - K, US_Q, ost->time_base);
-                if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += off;
-                if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += off;
+                AVStream *ist = ic->streams[idx];
+                int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+                if (ts == AV_NOPTS_VALUE) { av_packet_unref(pkt); goto check_done; }
+                int64_t ts_us = av_rescale_q(ts, ist->time_base, US_Q);
+                int64_t dts_us = pkt->dts != AV_NOPTS_VALUE ? av_rescale_q(pkt->dts, ist->time_base, US_Q) : ts_us;
 
-                if (pkt->dts == AV_NOPTS_VALUE) {
-                    /* Một số demuxer (MKV) không cho dts ở vài gói đầu sau khi tua:
-                     * tạo dts tăng dần và không lớn hơn pts. */
-                    if (ss[idx].last_dts != AV_NOPTS_VALUE) pkt->dts = ss[idx].last_dts + 1;
-                    else pkt->dts = pkt->pts - av_rescale_q(3 * frame_us, US_Q, ost->time_base);
-                    if (pkt->pts != AV_NOPTS_VALUE && pkt->dts > pkt->pts) pkt->dts = pkt->pts;
-                }
-                if (pkt->dts != AV_NOPTS_VALUE && ss[idx].last_dts != AV_NOPTS_VALUE &&
-                    pkt->dts <= ss[idx].last_dts) {
-                    if (ss[idx].is_master) {
-                        pkt->dts = ss[idx].last_dts + 1;
-                        if (pkt->pts != AV_NOPTS_VALUE && pkt->pts < pkt->dts) pkt->pts = pkt->dts;
-                    } else {
+                if (in.st[idx].is_master) {
+                    if (!started) {
+                        int is_key = (pkt->flags & AV_PKT_FLAG_KEY) || v < 0;
+                        if (!is_key || ts_us < K_target - 1000) { av_packet_unref(pkt); continue; }
+                        started = 1;
+                        K = ts_us;
+                        /* Quy tắc 6: base sao cho đoạn này nối liền đoạn trước, dts tăng dần. */
+                        base_us = prev_end_out_us;
+                        if (last_master_dts_out_us != AV_NOPTS_VALUE) {
+                            int64_t need = last_master_dts_out_us + 1 + (K - dts_us);
+                            if (need > base_us) base_us = need;
+                        }
+                        draining = 1;
+                    } else if (v >= 0 && !(pkt->flags & AV_PKT_FLAG_KEY) && pkt->pts != AV_NOPTS_VALUE &&
+                               ts_us < K) {
+                        /* Khung đứng trước K (vd. RASL của HEVC open-GOP) tham chiếu GOP trước. */
+                        av_packet_unref(pkt);
+                        continue;
+                    } else if ((v >= 0 ? dts_us : ts_us) >= E) {
+                        /* Quy tắc 4: dừng theo dts để không cắt mất khung mà B-frame cần. */
+                        in.st[idx].done = 1;
+                        av_packet_unref(pkt);
+                        goto check_done;
+                    }
+                } else {
+                    /* Track phụ (âm thanh). Quy tắc 5: dừng ở cùng điểm cuối. */
+                    if (ts_us >= E) {
+                        in.st[idx].done = 1;
+                        av_packet_unref(pkt);
+                        goto check_done;
+                    }
+                    if (!started) {
+                        if (ts_us >= K_target - 5000 && qn < MAX_QUEUE) {
+                            queue[qn] = av_packet_clone(pkt);
+                            if (queue[qn]) qn++;
+                        }
                         av_packet_unref(pkt);
                         continue;
                     }
+                    if (ts_us < K) { av_packet_unref(pkt); continue; }
                 }
-                if (pkt->dts != AV_NOPTS_VALUE) ss[idx].last_dts = pkt->dts;
+            }
 
-                if (ss[idx].is_master) {
-                    if (pkt->dts != AV_NOPTS_VALUE)
-                        last_master_dts_out_us = av_rescale_q(pkt->dts, ost->time_base, US_Q);
-                    int64_t p = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
-                    int64_t dur_us = pkt->duration > 0 ? av_rescale_q(pkt->duration, ost->time_base, US_Q) : frame_us;
+            /* Ghi gói hiện tại; nếu vừa bắt đầu đoạn thì ghi luôn các gói âm thanh đang chờ. */
+            for (int q = -1; q < (draining ? qn : 0); q++) {
+                AVPacket *w;
+                if (q < 0) {
+                    w = cur;
+                } else {
+                    w = queue[q];
+                    queue[q] = NULL;
+                    AVStream *qs = ic->streams[w->stream_index];
+                    int64_t qts = w->pts != AV_NOPTS_VALUE ? w->pts : w->dts;
+                    int64_t qus = av_rescale_q(qts, qs->time_base, US_Q);
+                    if (qus < K || qus >= E || in.st[w->stream_index].done) { av_packet_free(&w); continue; }
+                }
+                int sidx = w->stream_index;
+                int o = in.st[sidx].out_index;
+                AVStream *ist = ic->streams[sidx];
+                AVStream *ost = oc->streams[o];
+                /* Quy tắc 2: cùng một độ dời (base - K) cho mọi track. */
+                av_packet_rescale_ts(w, ist->time_base, ost->time_base);
+                int64_t off = av_rescale_q(base_us - K, US_Q, ost->time_base);
+                if (w->pts != AV_NOPTS_VALUE) w->pts += off;
+                if (w->dts != AV_NOPTS_VALUE) w->dts += off;
+                if (w->dts == AV_NOPTS_VALUE) {
+                    /* Một số demuxer (MKV) không cho dts ở vài gói đầu sau khi tua. */
+                    if (last_dts[o] != AV_NOPTS_VALUE) w->dts = last_dts[o] + 1;
+                    else w->dts = w->pts - av_rescale_q(3 * frame_us, US_Q, ost->time_base);
+                    if (w->pts != AV_NOPTS_VALUE && w->dts > w->pts) w->dts = w->pts;
+                }
+                if (last_dts[o] != AV_NOPTS_VALUE && w->dts <= last_dts[o]) {
+                    if (o == master_out) {
+                        w->dts = last_dts[o] + 1;
+                        if (w->pts != AV_NOPTS_VALUE && w->pts < w->dts) w->pts = w->dts;
+                    } else {
+                        if (q < 0) av_packet_unref(w); else av_packet_free(&w);
+                        continue;
+                    }
+                }
+                last_dts[o] = w->dts;
+
+                if (o == master_out) {
+                    last_master_dts_out_us = av_rescale_q(w->dts, ost->time_base, US_Q);
+                    int64_t p = w->pts != AV_NOPTS_VALUE ? w->pts : w->dts;
+                    int64_t dur_us = w->duration > 0 ? av_rescale_q(w->duration, ost->time_base, US_Q) : frame_us;
                     int64_t end_us = av_rescale_q(p, ost->time_base, US_Q) + dur_us;
                     if (end_us > seg_end_out_us) seg_end_out_us = end_us;
-
                     if (cb) {
                         int64_t now = av_gettime_relative();
                         if (now - last_progress > 50000) {
                             last_progress = now;
-                            double f = (double)(ts_us - K) / (double)(E - K);
+                            int64_t pin = av_rescale_q(p, ost->time_base, US_Q) - base_us;
+                            double f = (double)pin / (double)(E - K);
                             cb(user, si, f < 0 ? 0 : (f > 1 ? 1 : f));
                         }
                     }
                 }
-                pkt->stream_index = ss[idx].out_index;
-                pkt->pos = -1;
-                ret = av_interleaved_write_frame(oc, pkt);
+                w->stream_index = o;
+                w->pos = -1;
+                ret = av_interleaved_write_frame(oc, w);
+                if (q >= 0) av_packet_free(&w);
                 if (ret < 0) { set_err(err, errcap, "Lỗi ghi file", ret); goto end; }
                 seg_written++;
             }
+            if (draining) qn = 0;
 
         check_done:;
             int all_done = 1;
             for (unsigned i = 0; i < ic->nb_streams; i++)
-                if (ss[i].out_index >= 0 && !ss[i].done) { all_done = 0; break; }
+                if (in.st[i].out_index >= 0 && !in.st[i].done) { all_done = 0; break; }
             if (all_done) break;
         }
 
@@ -517,10 +587,29 @@ end:
         if (!(oc->oformat->flags & AVFMT_NOFILE)) avio_closep(&oc->pb);
         avformat_free_context(oc);
     }
+    for (int k = 0; k < 64; k++) avcodec_parameters_free(&ref[k]);
     av_packet_free(&pkt);
-    free(ss);
-    free(kf);
-    if (ic) avformat_close_input(&ic);
+    close_input(&in);
     if (ret < 0) remove(out_path);
+    return ret;
+}
+
+int cut_export(const char *in_path, const char *out_path, const char *muxer,
+               const CutSegment *segs, int nseg, int keep_audio,
+               cut_progress_fn cb, void *user, volatile int *cancel,
+               char *err, size_t errcap) {
+    if (!segs || nseg <= 0 || nseg > 4096) {
+        set_err(err, errcap, "Tham số không hợp lệ", 0);
+        return CUT_ERR_BAD_ARGS;
+    }
+    CutPart *parts = calloc((size_t)nseg, sizeof(CutPart));
+    if (!parts) return AVERROR(ENOMEM);
+    for (int i = 0; i < nseg; i++) {
+        parts[i].path = in_path;
+        parts[i].start_us = segs[i].start_us;
+        parts[i].end_us = segs[i].end_us;
+    }
+    int ret = cut_export_parts(parts, nseg, out_path, muxer, keep_audio, cb, user, cancel, err, errcap);
+    free(parts);
     return ret;
 }

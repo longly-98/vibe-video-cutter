@@ -19,9 +19,12 @@ object NativeCutter {
     /** Thời điểm các keyframe (µs, tăng dần), hoặc null nếu lỗi. */
     external fun keyframes(path: String): LongArray?
 
-    /** Cắt (và ghép) các đoạn vào outPath. Trả null nếu thành công, "CANCELLED" nếu bị hủy. */
+    /**
+     * Cắt (và ghép) các đoạn vào outPath; đoạn i lấy từ inPaths[i] (có thể khác file).
+     * Trả null nếu thành công, "CANCELLED" nếu bị hủy, hoặc thông báo lỗi.
+     */
     external fun export(
-        inPath: String,
+        inPaths: Array<String>,
         outPath: String,
         muxer: String,
         startsUs: LongArray,

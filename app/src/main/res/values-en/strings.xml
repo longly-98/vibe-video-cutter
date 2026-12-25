@@ -62,4 +62,9 @@
     <string name="about_text">Lossless video cutting with FFmpeg (LGPL 2.1). Version %1$s.</string>
     <string name="lang_vi">Tiếng Việt</string>
     <string name="lang_en">English</string>
+    <string name="add_video">Add video</string>
+    <string name="new_session">New session (remove all videos)</string>
+    <string name="remove_video">Remove this video from the session</string>
+    <string name="delete_segment">Delete cut</string>
+    <string name="merge_mismatch">These videos differ in codec, resolution or audio, so they cannot be merged losslessly. Choose \"One file per cut\".</string>
 </resources>

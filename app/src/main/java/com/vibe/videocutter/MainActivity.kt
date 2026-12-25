@@ -54,7 +54,7 @@ class MainActivity : AppCompatActivity() {
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
             else -> null
         }
-        if (uri != null) vm.open(uri)
+        if (uri != null) vm.addVideo(uri)
     }
 
     override fun onStop() {

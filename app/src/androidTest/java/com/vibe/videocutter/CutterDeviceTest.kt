@@ -70,7 +70,7 @@ class CutterDeviceTest {
         val starts = longArrayOf(1_123_000, 3_456_000, 6_050_000)
         val ends = longArrayOf(2_500_000, 4_900_000, 7_700_000)
         var lastProgress = 0f
-        val err = NativeCutter.export(src.absolutePath, out.absolutePath, "mp4", starts, ends, true,
+        val err = NativeCutter.export(Array(3) { src.absolutePath }, out.absolutePath, "mp4", starts, ends, true,
             ProgressListener { _, f -> lastProgress = f })
         assertNull("xuất lỗi: $err", err)
         assertEquals(1f, lastProgress, 0.001f)

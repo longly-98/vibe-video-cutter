@@ -53,6 +53,7 @@ fun Timeline(
     pxPerSec: Float,
     thumbnails: List<Thumb>,
     segments: List<Segment>,
+    labelOf: (Segment) -> String,
     selectedId: Long?,
     keyframes: LongArray,
     onScrub: (Long) -> Unit,
@@ -202,8 +203,8 @@ fun Timeline(
         }
 
         // Các đoạn
-        segments.forEachIndexed { i, s ->
-            if (s.endUs < tMin || s.startUs > tMax) return@forEachIndexed
+        segments.forEach { s ->
+            if (s.endUs < tMin || s.startUs > tMax) return@forEach
             val x0 = x(s.startUs)
             val x1 = x(s.endUs)
             val sel = s.id == selectedId
@@ -219,7 +220,7 @@ fun Timeline(
                     drawLine(Color.Black, Offset(hx, stripTop + stripH * 0.35f), Offset(hx, stripTop + stripH * 0.65f), 2.dp.toPx())
                 }
             }
-            val letter = measurer.measure(segmentLetter(i), letterStyle)
+            val letter = measurer.measure(labelOf(s), letterStyle)
             val lx = ((x0 + x1) / 2f).coerceIn(x0 + 2f, maxOf(x0 + 2f, x1 - letter.size.width - 2f))
             drawRect(SegmentColor, Offset(lx - 4f, stripTop - letter.size.height - 2f),
                 Size(letter.size.width + 8f, letter.size.height.toFloat()))

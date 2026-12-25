@@ -25,19 +25,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -102,16 +108,16 @@ fun EditorScreen(vm: EditorViewModel) {
     var timelineWidthPx by remember { mutableFloatStateOf(1f) }
 
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.open(uri)
+        if (uri != null) vm.addVideo(uri)
     }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.open(uri)
+        if (uri != null) vm.addVideo(uri)
     }
 
     // Mức zoom nhỏ nhất: cả video vừa khung timeline.
     val minPps = if (state.durationUs > 0) timelineWidthPx / (state.durationUs / 1_000_000f) else 1f
     val maxPps = ((state.info?.fps ?: 30.0).toFloat().coerceAtLeast(1f)) * 40f * LocalDensity.current.density
-    LaunchedEffect(state.uri, state.info, timelineWidthPx) {
+    LaunchedEffect(state.currentSourceId, state.info, timelineWidthPx) {
         if (state.info != null) pxPerSec = minPps.coerceAtMost(maxPps)
     }
     fun zoomBy(f: Float) {
@@ -153,12 +159,22 @@ fun EditorScreen(vm: EditorViewModel) {
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.open_files)) },
-                        leadingIcon = { Icon(Icons.Default.MoreVert, null) },
+                        leadingIcon = { Icon(Icons.Default.Folder, null) },
                         onClick = {
                             showOpenMenu = false
                             pickFile.launch(arrayOf("video/*"))
                         },
                     )
+                    if (state.sources.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.new_session)) },
+                            leadingIcon = { Icon(Icons.Default.DeleteSweep, null) },
+                            onClick = {
+                                showOpenMenu = false
+                                vm.newSession()
+                            },
+                        )
+                    }
                 }
             }
             Box(Modifier.weight(1f).padding(horizontal = 4.dp)) {
@@ -171,10 +187,20 @@ fun EditorScreen(vm: EditorViewModel) {
             }
         }
 
+        // ---------------- các video trong phiên
+        if (state.sources.isNotEmpty()) {
+            SourceChips(
+                state = state,
+                onSelect = vm::switchSource,
+                onRemove = vm::removeSource,
+                onAdd = { showOpenMenu = true },
+            )
+        }
+
         // ---------------- xem trước
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
             when {
-                state.loading -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                state.loading && state.info == null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(12.dp))
                     Text(stringResource(R.string.loading), color = Color.White)
@@ -267,7 +293,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         positionUs = position,
                         pxPerSec = pxPerSec,
                         thumbnails = state.thumbnails,
-                        segments = state.segments,
+                        segments = state.currentSegments,
+                        labelOf = state::labelOf,
                         selectedId = state.selectedId,
                         keyframes = state.keyframes,
                         onScrub = vm::scrubTo,
@@ -293,9 +320,9 @@ fun EditorScreen(vm: EditorViewModel) {
             BottomItem(Icons.AutoMirrored.Filled.Redo, stringResource(R.string.redo), on && state.canRedo, vm::redo)
             BottomItem(Icons.Default.FirstPage, stringResource(R.string.set_start), on, vm::setStart)
             BottomItem(Icons.AutoMirrored.Filled.LastPage, stringResource(R.string.set_end), on, vm::setEnd)
-            val idx = state.segments.indexOfFirst { it.id == state.selectedId }
-            BottomLetter(if (idx >= 0) segmentLetter(idx) else "–", stringResource(R.string.segments), on) { showSegments = true }
-            BottomItem(Icons.Default.Settings, stringResource(R.string.settings), true) { showSettings = true }
+            val sel = state.selected
+            BottomLetter(sel?.let { state.labelOf(it) } ?: "–", stringResource(R.string.segments), on) { showSegments = true }
+            BottomItem(Icons.Default.Delete, stringResource(R.string.delete_segment), on && sel != null, vm::deleteSelected)
         }
     }
 
@@ -304,9 +331,7 @@ fun EditorScreen(vm: EditorViewModel) {
     if (showExport || state.export != null) {
         ExportDialog(
             state = state,
-            onStart = { merge, audio ->
-                vm.startExport(merge, audio) { i -> segmentLetter(i) }
-            },
+            onStart = { merge, audio -> vm.startExport(merge, audio) },
             onCancel = vm::cancelExport,
             onClose = {
                 showExport = false
@@ -414,12 +439,67 @@ private fun OverviewBar(state: EditorState, position: Long, onSeek: (Long) -> Un
         val w = size.width
         val h = size.height
         drawRect(DropColor.copy(alpha = 0.7f), Offset.Zero, Size(w, h))
-        for (s in state.segments) {
+        for (s in state.currentSegments) {
             val x0 = s.startUs.toFloat() / dur * w
             val x1 = s.endUs.toFloat() / dur * w
             drawRect(KeepColor, Offset(x0, 0f), Size((x1 - x0).coerceAtLeast(2f), h))
         }
         val px = position.toFloat() / dur * w
         drawRect(Color.White, Offset(px - 1.5f, 0f), Size(3f, h))
+    }
+}
+
+@Composable
+private fun SourceChips(
+    state: EditorState,
+    onSelect: (Long) -> Unit,
+    onRemove: (Long) -> Unit,
+    onAdd: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        state.sources.forEachIndexed { i, src ->
+            val cur = src.id == state.currentSourceId
+            val count = state.segments.count { it.sourceId == src.id }
+            Row(
+                Modifier
+                    .padding(end = 6.dp)
+                    .background(if (cur) SegmentColor else Color(0xFF2A2A2A), RoundedCornerShape(16.dp))
+                    .pointerInput(src.id) { detectTapGestures { onSelect(src.id) } }
+                    .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${i + 1}. ${src.name.take(18)} ($count)",
+                    color = if (cur) Color.Black else Color.White, fontSize = 13.sp, maxLines = 1,
+                )
+                Box(
+                    Modifier.size(28.dp).pointerInput(src.id) { detectTapGestures { onRemove(src.id) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, stringResource(R.string.remove_video),
+                        tint = if (cur) Color.Black else Color.LightGray, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        Row(
+            Modifier
+                .background(Color(0xFF2A2A2A), RoundedCornerShape(16.dp))
+                .pointerInput(Unit) { detectTapGestures { onAdd() } }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Add, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Text(stringResource(R.string.add_video), color = Color.White, fontSize = 13.sp)
+        }
+        if (state.loading) {
+            Spacer(Modifier.width(8.dp))
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
     }
 }
