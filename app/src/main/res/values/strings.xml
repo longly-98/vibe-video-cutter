@@ -45,7 +45,7 @@
     <string name="export_note">Cắt lossless: không mã hóa lại, giữ nguyên chất lượng. Điểm đầu mỗi đoạn được đưa về keyframe gần nhất phía trước.</string>
     <string name="export_start">Bắt đầu</string>
     <string name="export_cancel">Hủy</string>
-    <string name="export_merge_progress">Ghép các đoạn</string>
+    <string name="export_merge_progress">File ghép</string>
     <string name="status_waiting">Đang chờ</string>
     <string name="status_running">Đang cắt %1$d%%</string>
     <string name="status_saving">Đang lưu %1$d%%</string>
@@ -67,4 +67,6 @@
     <string name="remove_video">Bỏ video này khỏi phiên</string>
     <string name="delete_segment">Xóa đoạn</string>
     <string name="merge_mismatch">Các video khác codec, độ phân giải hoặc âm thanh nên không ghép lossless được. Hãy chọn \"Mỗi đoạn một file\".</string>
+    <string name="duration_line">Thời lượng: %1$s</string>
+    <string name="output_line">File ra: %1$s · %2$s</string>
 </resources>

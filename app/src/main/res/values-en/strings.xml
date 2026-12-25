@@ -45,7 +45,7 @@
     <string name="export_note">Lossless: no re-encoding, original quality. Each cut starts at the nearest keyframe before its start point.</string>
     <string name="export_start">Start</string>
     <string name="export_cancel">Cancel</string>
-    <string name="export_merge_progress">Merging cuts</string>
+    <string name="export_merge_progress">Merged file</string>
     <string name="status_waiting">Waiting</string>
     <string name="status_running">Cutting %1$d%%</string>
     <string name="status_saving">Saving %1$d%%</string>
@@ -67,4 +67,6 @@
     <string name="remove_video">Remove this video from the session</string>
     <string name="delete_segment">Delete cut</string>
     <string name="merge_mismatch">These videos differ in codec, resolution or audio, so they cannot be merged losslessly. Choose \"One file per cut\".</string>
+    <string name="duration_line">Duration: %1$s</string>
+    <string name="output_line">Output: %1$s · %2$s</string>
 </resources>

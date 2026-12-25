@@ -49,6 +49,11 @@ enum class ItemStatus { WAITING, RUNNING, SAVING, DONE, ERROR, CANCELLED }
 
 data class ExportItem(
     val label: String,
+    /** Thời lượng dự kiến của đoạn (từ keyframe đầu tới điểm cuối). */
+    val durationUs: Long = 0,
+    /** Tên và thời lượng thật của file ra (khi xuất mỗi đoạn một file). */
+    val outName: String? = null,
+    val outDurationUs: Long? = null,
     val progress: Float = 0f,
     val status: ItemStatus = ItemStatus.WAITING,
     val message: String? = null,
@@ -61,6 +66,10 @@ data class ExportUi(
     val mergeProgress: Float = 0f,
     val mergeStatus: ItemStatus = ItemStatus.WAITING,
     val mergeMessage: String? = null,
+    /** Thời lượng dự kiến của file ghép = tổng thời lượng các đoạn. */
+    val mergeDurationUs: Long = 0,
+    val mergeOutName: String? = null,
+    val mergeOutDurationUs: Long? = null,
     val finished: Boolean = false,
     val outputs: List<Uri> = emptyList(),
 )
@@ -103,9 +112,16 @@ data class EditorState(
         }
     }
 
+    /** Thời lượng thực tế của đoạn khi cắt lossless (bắt đầu từ keyframe <= start). */
+    fun effectiveLengthUs(seg: Segment): Long {
+        val kf = sourceOf(seg)?.keyframes ?: LongArray(0)
+        return seg.endUs - keyframeIn(kf, seg.startUs)
+    }
+
     /** Keyframe thực tế mà đoạn sẽ bắt đầu (<= start). */
-    fun keyframeAtOrBefore(us: Long): Long {
-        val kf = keyframes
+    fun keyframeAtOrBefore(us: Long): Long = keyframeIn(keyframes, us)
+
+    private fun keyframeIn(kf: LongArray, us: Long): Long {
         if (kf.isEmpty()) return us
         var lo = 0
         var hi = kf.size - 1
@@ -514,10 +530,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         manager.cancelRequested = false
 
         val labels = segs.indices.map { segmentLetter(it) }
-        val items = labels.map { ExportItem(it) }
-        _state.update { it.copy(export = ExportUi(merge = merge, items = items)) }
+        val lengths = segs.map { s.effectiveLengthUs(it) }
+        val items = labels.mapIndexed { i, l -> ExportItem(l, durationUs = lengths[i]) }
+        _state.update { it.copy(export = ExportUi(merge = merge, items = items, mergeDurationUs = lengths.sum())) }
         val total = segs.sumOf { it.lengthUs }.coerceAtLeast(1)
-        fun baseName(src: Source) = src.name.substringBeforeLast('.').ifBlank { "video" }
+        fun baseName(src: Source) = ExportManager.baseName(src.name)
 
         fun setItem(i: Int, f: (ExportItem) -> ExportItem) = _state.update { st ->
             val ex = st.export ?: return@update st
@@ -534,7 +551,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     var acc = 0L
                     for (i in segs.indices) { before[i] = acc; acc += segs[i].lengthUs }
                     var lastSeg = -1
-                    val uri = manager.exportOne(
+                    val out = manager.exportOne(
                         paths.toTypedArray(), srcs[0].info.format, srcs[0].name, "${baseName(srcs[0])}_ghep",
                         segs.map { it.startUs }.toLongArray(), segs.map { it.endUs }.toLongArray(), keepAudio,
                         onCutProgress = { seg, f ->
@@ -552,14 +569,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                             setExport { it.copy(mergeProgress = 0.9f + 0.1f * f, mergeStatus = ItemStatus.SAVING) }
                         },
                     )
-                    outputs.add(uri)
+                    outputs.add(out.uri)
                     for (k in segs.indices) setItem(k) { it.copy(progress = 1f, status = ItemStatus.DONE) }
-                    setExport { it.copy(mergeProgress = 1f, mergeStatus = ItemStatus.DONE) }
+                    setExport {
+                        it.copy(mergeProgress = 1f, mergeStatus = ItemStatus.DONE,
+                            mergeOutName = out.name, mergeOutDurationUs = out.durationUs)
+                    }
                 } else {
                     for (i in segs.indices) {
                         setItem(i) { it.copy(status = ItemStatus.RUNNING) }
                         try {
-                            val uri = manager.exportOne(
+                            val out = manager.exportOne(
                                 arrayOf(paths[i]), srcs[i].info.format, srcs[i].name, "${baseName(srcs[i])}_${labels[i]}",
                                 longArrayOf(segs[i].startUs), longArrayOf(segs[i].endUs), keepAudio,
                                 onCutProgress = { _, f -> setItem(i) { it.copy(progress = f * 0.9f) } },
@@ -567,8 +587,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                                     setItem(i) { it.copy(progress = 0.9f + 0.1f * f, status = ItemStatus.SAVING) }
                                 },
                             )
-                            outputs.add(uri)
-                            setItem(i) { it.copy(progress = 1f, status = ItemStatus.DONE) }
+                            outputs.add(out.uri)
+                            setItem(i) {
+                                it.copy(progress = 1f, status = ItemStatus.DONE,
+                                    outName = out.name, outDurationUs = out.durationUs)
+                            }
                         } catch (e: ExportManager.CancelledException) {
                             throw e
                         } catch (e: Exception) {

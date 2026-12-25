@@ -136,11 +136,18 @@ fun ExportDialog(
                 } else {
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         itemsIndexed(ex.items) { _, item ->
-                            ProgressRow(stringResource(R.string.segment_label, item.label), item.progress, item.status, item.message)
+                            ProgressRow(
+                                stringResource(R.string.segment_label, item.label), item.progress, item.status, item.message,
+                                durationUs = item.durationUs, outName = item.outName, outDurationUs = item.outDurationUs,
+                            )
                         }
                         if (ex.merge) {
                             item {
-                                ProgressRow(stringResource(R.string.export_merge_progress), ex.mergeProgress, ex.mergeStatus, ex.mergeMessage, bold = true)
+                                ProgressRow(
+                                    stringResource(R.string.export_merge_progress), ex.mergeProgress, ex.mergeStatus, ex.mergeMessage,
+                                    bold = true, durationUs = ex.mergeDurationUs,
+                                    outName = ex.mergeOutName, outDurationUs = ex.mergeOutDurationUs,
+                                )
                             }
                         }
                     }
@@ -182,7 +189,16 @@ private fun OptionRow(selected: Boolean, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ProgressRow(label: String, progress: Float, status: ItemStatus, message: String?, bold: Boolean = false) {
+private fun ProgressRow(
+    label: String,
+    progress: Float,
+    status: ItemStatus,
+    message: String?,
+    bold: Boolean = false,
+    durationUs: Long = 0,
+    outName: String? = null,
+    outDurationUs: Long? = null,
+) {
     val pct = (progress * 100).toInt().coerceIn(0, 100)
     val statusText = when (status) {
         ItemStatus.WAITING -> stringResource(R.string.status_waiting)
@@ -202,10 +218,17 @@ private fun ProgressRow(label: String, progress: Float, status: ItemStatus, mess
             Text(label, Modifier.weight(1f), fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
             Text(statusText, color = color, fontSize = 13.sp)
         }
+        Text(stringResource(R.string.duration_line, formatTime(durationUs)), fontSize = 12.sp, color = Color.Gray)
         LinearProgressIndicator(
             progress = { if (status == ItemStatus.DONE) 1f else progress.coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         )
+        if (outName != null && outDurationUs != null) {
+            Text(
+                stringResource(R.string.output_line, outName, formatTime(outDurationUs)),
+                fontSize = 12.sp, color = KeepColor, modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
 

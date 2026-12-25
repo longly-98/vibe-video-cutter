@@ -20,15 +20,20 @@ class ExportManager(private val context: Context) {
         return pfd to "/proc/self/fd/${pfd.fd}"
     }
 
+    /** Tên file gốc (vd. "20261225_101530.mp4"). */
     fun displayName(uri: Uri): String {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                val name = c.getString(0)
-                if (!name.isNullOrBlank()) return name
-            }
+        for (col in arrayOf(OpenableColumns.DISPLAY_NAME, MediaStore.MediaColumns.DISPLAY_NAME)) {
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(col), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+            if (!name.isNullOrBlank()) return name
         }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "video.mp4"
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "video.mp4"
     }
+
+    data class Output(val uri: Uri, val name: String, val durationUs: Long)
 
     /**
      * Cắt các đoạn (đoạn i lấy từ srcPaths[i]) vào một file tạm rồi lưu vào Movies/VideoCutter.
@@ -44,7 +49,7 @@ class ExportManager(private val context: Context) {
         keepAudio: Boolean,
         onCutProgress: (segment: Int, fraction: Float) -> Unit,
         onSaveProgress: (Float) -> Unit,
-    ): Uri {
+    ): Output {
         val listener = ProgressListener { s, f -> onCutProgress(s, f) }
         var target = Containers.pick(format, sourceName)
         var tmp = tempFile(target.ext)
@@ -60,10 +65,23 @@ class ExportManager(private val context: Context) {
         }
         if (err != null) { tmp.delete(); throw IOException(err) }
         try {
-            return saveToMovies(tmp, "$outBaseName.${target.ext}", target.mime, onSaveProgress)
+            // Thời lượng thật của file ra
+            val dur = NativeCutter.probe(tmp.absolutePath)?.let { VideoInfo.parse(it).durationUs } ?: 0L
+            val name = "$outBaseName.${target.ext}"
+            val uri = saveToMovies(tmp, name, target.mime, onSaveProgress)
+            return Output(uri, displayName(uri), dur)
         } finally {
             tmp.delete()
         }
+    }
+
+    companion object {
+        /** Tên gốc bỏ đuôi, bỏ ký tự không hợp lệ trong tên file. */
+        fun baseName(sourceName: String): String =
+            sourceName.substringBeforeLast('.')
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .trim()
+                .ifBlank { "video" }
     }
 
     private fun tempFile(ext: String): File {
